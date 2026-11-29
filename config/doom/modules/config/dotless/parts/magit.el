@@ -77,6 +77,9 @@
          :desc "Tree of changed files"     :m "t" #'nitpick-tree
          ;; Reads a PR with no checkout; the first `o' in the pane makes one.
          :desc "Review a PR by URL"        :m "p" #'nitpick-pr
+         ;; Two revisions, neither of them checked out - a colleague's branch
+         ;; against its base while your own worktree stays where it is.
+         :desc "Tree of a revision range"  :m "r" #'nitpick-tree-range
          ;; The pane's `d' for the file being visited. diff-hl's
          ;; `diff-hl-diff-reference-goto-hunk' compares the same two things but
          ;; renders a vc-diff buffer, not a magit one.
