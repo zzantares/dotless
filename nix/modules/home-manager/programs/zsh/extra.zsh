@@ -25,7 +25,7 @@ zshaddhistory() {
 # autoload -Uz add-zsh-hook
 # add-zsh-hook precmd delete-failed-history
 
-# I don't want fzf-tmux in emacs-vterm until I figure how to integrate these better
+# I don't want fzf-tmux in an Emacs terminal until I figure how to integrate these better
 if [[ -z "$INSIDE_EMACS" ]]; then
     enable-fzf-tab
     export FZF_TMUX=1

@@ -34,9 +34,6 @@ in
 
     extraPackages =
       epkgs: with epkgs; [
-        vterm
-        multi-vterm
-
         # The terminal, for Doom's :term module and claude-code-ide alike.
         # nixpkgs builds ghostel-module.so with zig, so nothing is fetched at
         # runtime, which ghostel otherwise does on first use. Doom's own :term

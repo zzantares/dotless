@@ -197,7 +197,7 @@ in
     enableZshIntegration = lib.mkDefault true;
 
     tmux = {
-      # NOTE this is enabled conditionally in `./extra.zsh` due to emacs-vterm
+      # NOTE this is enabled conditionally in `./extra.zsh` due to Emacs terminals
       #   which won't play nice with it when triggered within Emacs
       enableShellIntegration = lib.mkDefault false;
       shellIntegrationOptions = [ "-p" ];

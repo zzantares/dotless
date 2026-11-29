@@ -4,4 +4,3 @@
 ;; numbers are disabled. For relative line numbers, set this to `relative'.
 (setq display-line-numbers-type 'relative)
 (remove-hook! 'text-mode-hook #'display-line-numbers-mode)
-(remove-hook! 'vterm-mode-hook #'display-line-numbers-mode)

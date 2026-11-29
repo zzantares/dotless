@@ -13,21 +13,6 @@
       (when package-dir
         (find-file (zz/is-package-dir package-dir)))))
 
-  ;; TODO WIP function to quickly watch a build using vterm
-  ;; (defun zz/tester ()
-  ;;   (let* ((project-name (funcall extract-project-name project-file))
-  ;;          (cmd (funcall build-command project-name))
-  ;;          (buffer-name (concat "*watcher-" project-name "*")))
-  ;;     ;; Open or switch to vterm buffer
-  ;;     (let ((vterm-buffer (get-buffer buffer-name)))
-  ;;       (if vterm-buffer
-  ;;           (switch-to-buffer vterm-buffer)
-  ;;         (setq vterm-buffer (vterm buffer-name)))
-  ;;       ;; Run the command in the terminal
-  ;;       (vterm-send-string cmd)
-  ;;       (vterm-send-return)))
-  ;;   )
-
   ;; store projectile projects outside of ~/.config/emacs/.local since we re-install emacs often and we loose it
   ;; TODO we could instead make the upgrade recipe to temporarily backup  ~/.config/emacs/.local/cache/projectile/projects.eld
   (setopt projectile-known-projects-file

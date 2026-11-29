@@ -256,7 +256,6 @@ in
         "lispy"
         "clojure"
         "emmet"
-        "vterm"
         "compile"
         "ghostel"
         "gptel"

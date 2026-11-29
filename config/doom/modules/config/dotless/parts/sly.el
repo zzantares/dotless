@@ -1,7 +1,7 @@
 ;;; parts/sly.el -*- lexical-binding: t; -*-
 
 (after! sly
-  ;; TODO This function is not sly specific, could be used for vterm as well
+  ;; TODO This function is not sly specific
   (defun zz/insert-on-repl ()
     (interactive)
     (evil-goto-line)
