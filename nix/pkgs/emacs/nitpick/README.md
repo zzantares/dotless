@@ -390,9 +390,8 @@ disagree. The counts match `git apply --numstat` file for file.
 
 `nitpick-pr` takes a pull request - its URL, `owner/repo#number`, or a bare
 number for the repo at hand - and opens the forge's own diff of it in the pane.
-One `gh pr diff`, nothing cloned, nothing fetched, no worktree. `gh pr diff
-<url> | nitpick` reads the same patch; what naming the pull request adds is the
-forge - the checkout below, and the comments a review is for.
+`gh pr diff <url> | nitpick` reads the same patch; what naming the pull request
+adds is the forge - the checkout below, and the comments a review is for.
 
 What a patch has no answer for is the files. `o` in the pane and `RET` on a
 hunk are the questions that need them, so they are what checks the PR out:
@@ -407,9 +406,6 @@ pane resolves its own base, so re-reading is what keeps the line numbers and
 the sections consistent. From there the review is the full one - real files on
 both sides, diff-hl painting them, `nitpick-comment` able to anchor a thread.
 Until then `nitpick-comment` says so rather than failing at the forge.
-
-So reading a PR costs one HTTP request, and only a review that opens a file
-pays for a worktree.
 
 ### A repository you do not have
 

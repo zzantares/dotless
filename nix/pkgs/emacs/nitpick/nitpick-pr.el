@@ -10,16 +10,15 @@
 
 ;; `nitpick-pr' reads a pull request the way `gh pr diff | diffnav' does: name
 ;; it by URL, by owner/repo#number or by number, and the pane opens on the
-;; patch the forge serves - no clone, no fetch, no worktree.  The patch is a
-;; `nitpick-patch' source, so the diff beside the pane is magit's own and the
-;; pane's keys all work on it; what is here is the forge and the checkout.
+;; patch the forge serves.  The patch is a `nitpick-patch' source, so the diff
+;; beside the pane is magit's own and the pane's keys all work on it; what is
+;; here is the forge and the checkout.
 ;;
 ;; What a patch cannot give is the files: there is nothing for `o' to open and
 ;; nothing for `nitpick-comment' to anchor a thread on.  So the first of those
 ;; checks the pull request out - `git pr', which finds the clone, fetches
 ;; refs/pull/N/head and leaves it in a sibling worktree - and the pane is
-;; re-read from git there, ending on the file that asked for it.  Reading a PR
-;; costs one `gh' call; only a review that opens a file pays for a worktree.
+;; re-read from git there, ending on the file that asked for it.
 
 ;;; Code:
 
@@ -387,10 +386,9 @@ SPEC is its URL, `owner/repo#number', or a number, which means one of the
 repository at hand.  The forge's own diff of it opens in the pane
 `nitpick-tree' uses, so the review reads by walking the files it changed.
 
-Nothing is cloned or fetched: one `gh pr diff' is the whole cost.  The files
-themselves arrive when one is asked for - RET on a hunk, or `o' in the pane -
-which checks the pull request out in a sibling worktree and re-reads the pane
-from git there, where the review is the full one.
+The files themselves arrive when one is asked for - RET on a hunk, or `o' in
+the pane - which checks the pull request out in a sibling worktree and re-reads
+the pane from git there, where the review is the full one.
 
 Called again for the same pull request it asks the forge again, so this is
 also how a pane goes to the head the PR has now; `g' in the pane re-reads the
