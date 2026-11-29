@@ -11,7 +11,7 @@ included, but designed to be extended with your own private layer.
 ## What it provides
 
 - **Home Manager presets** — composable role bundles (`base`, `devstation`, `workstation`, `server`)
-- **Home Manager modules** — individual modules you can opt into à la carte (`git`, `zsh`, `ssh`, `sops`, `emacs`, `doom`, …)
+- **Home Manager modules** — individual modules you can opt into à la carte (`git`, `zsh`, `ssh`, `sops`, `emacs`, [`doom`](nix/modules/home-manager/programs/doom/README.md), …)
 - **NixOS presets** — system-level role bundles (`base`, `bare-metal`, `server`, `desktop`, `node`)
 - **NixOS modules** — opt-in system services (`sops`, `syncthing`, `tailscale`, `gnome`, `kde`) and an opt-in nix daemon module (`nix`) usable on any platform
 - **nix-darwin presets** — system-level foundation (`base`) that unblocks Home Manager integration
@@ -369,6 +369,10 @@ dotless.editors.doom = {
 For live editing, `profile.liveOverrides.doom` takes a list of paths relative to
 `doom-user-dir` (each symlinked out-of-store, dotless's version dropped), or
 `true` to hand over the whole directory.
+
+ghostel is the only terminal in it, for Doom's `:term` and for claude-code-ide
+alike. The [module README](nix/modules/home-manager/programs/doom/README.md)
+covers that wiring and the escape hatches in `+everywhere`.
 
 ### NeoVim
 
