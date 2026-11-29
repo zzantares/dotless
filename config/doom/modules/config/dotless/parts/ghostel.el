@@ -20,6 +20,21 @@
         :n "," #'ghostel-previous-hyperlink
         :n "f" #'ghostel-find-file-at-point))
 
+;; Upstream's prefix-arg path reads `buffer-name' as a variable where the dlet
+;; bound `ghostel-buffer-name', so C-u SPC o t errors instead of re-rooting the
+;; terminal. Droppable once doomemacs/modules fixes the reference.
+(defadvice! zz/ghostel-toggle-respawn-a (fn &optional arg)
+  "Kill the popup for this project, then toggle."
+  :around #'+ghostel/toggle
+  (when arg
+    (dlet ((default-directory (or (doom-project-root) default-directory)))
+      (let* ((name (+ghostel--buffer-name "doom:" "-popup" t))
+             (buffer (get-buffer name))
+             (window (get-buffer-window name)))
+        (when (buffer-live-p buffer) (kill-buffer buffer))
+        (when (window-live-p window) (delete-window window)))))
+  (funcall fn nil))
+
 ;; Doom exempts vterm-mode from corfu and has no ghostel entry. Not a live
 ;; popup today (ghostel remaps self-insert-command, which corfu-auto matches
 ;; on), but ghostel-line-mode edits input as real buffer text, where it would.
