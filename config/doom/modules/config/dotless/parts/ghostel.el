@@ -20,6 +20,14 @@
         :n "," #'ghostel-previous-hyperlink
         :n "f" #'ghostel-find-file-at-point))
 
+;; Doom exempts vterm-mode from corfu and has no ghostel entry. Not a live
+;; popup today (ghostel remaps self-insert-command, which corfu-auto matches
+;; on), but ghostel-line-mode edits input as real buffer text, where it would.
+(after! corfu
+  (when (eq (caar global-corfu-modes) 'not)
+    (setf (car global-corfu-modes)
+          (append (car global-corfu-modes) '(ghostel-mode)))))
+
 ;; Marks a terminal buffer, claude-code-ide's included. `setq-hook!' and not
 ;; `setopt': the latter writes the global default, so the old vterm version of
 ;; this painted every buffer's cursor the moment one terminal opened.
