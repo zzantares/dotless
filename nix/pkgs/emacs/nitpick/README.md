@@ -22,6 +22,7 @@ today; the public names are backend-neutral (see dotless #99).
 | `nitpick-diff-hl-line-mode` | Paint the changed lines, not only the fringe |
 | `nitpick-tree` | Toggle the review: the pane of changed files, and the diff beside it |
 | `nitpick-pr` | Read a pull request in that pane without checking it out |
+| `nitpick-patch` | Read a patch in that pane - what `git diff \| nitpick` calls |
 | `nitpick-tree-range` | Read two revisions in that pane, neither one checked out |
 | `nitpick-tree-visit-diff` | Reveal the line at point in the diff (`d` in the pane) |
 | `nitpick-tree-toggle-follow` | Stop or resume the diff following the point (`f` in the pane) |
@@ -322,32 +323,76 @@ One pane, re-rendered per project, the way treemacs shows one tree. It sits in
 slot 1 of treemacs' own side, so it sits alongside a treemacs tree rather than
 replacing it.
 
-## Reading a PR without checking it out
+## Reading a diff on standard input
 
-`nitpick-pr` takes a pull request - its URL, `owner/repo#number`, or a bare
-number for the repo at hand - and opens the forge's own diff of it in the pane.
-One `gh pr diff`, nothing cloned, nothing fetched, no worktree. It is what
-`gh pr diff <url> | diffnav` is for, with Emacs' lack of a stdin answered by
-naming the PR instead of piping it.
+```sh
+git diff | nitpick
+git diff origin/master... | nitpick
+gh pr diff 42 | nitpick
+nitpick some.patch
+```
 
-The patch becomes magit sections rather than text: `magit-diff-wash-diffs` only
-ever reads the buffer in front of it, so inserting the patch and washing it in
-place produces exactly the sections `git diff` would have, and the pane narrows
-to them as usual. Two details make that work:
+`nitpick` is a shell front end, in `nix/pkgs/nitpick-cli`. Emacs has no
+standard input to pipe into - the daemon is already up, and a pipe cannot be
+handed to it - so the diff is spooled to a file and the running Emacs is told
+to read it: `nitpick-patch`, which opens the pane on the patch. One spool file
+per repository, overwritten by the next read, so a second pipe refreshes the
+pane that is already up instead of leaving a trail of them.
 
-- magit passes `--no-prefix` to every diff it runs, while a forge serves `a/`
-  and `b/`. Left in, every file reads as a rename of itself, so the prefixes are
-  stripped from the headers first - headers only, since a patch of a patch has
-  lines inside its hunks that look like headers.
+A patch holds the changes. What it does not hold is the files, and what it does
+not say is the revision it was taken against, so a source declares what it can
+answer for:
+
+- **The worktree it was piped out of.** `git rev-parse --show-toplevel` where
+  the pipe was typed, which is the new side of every change the patch names. So
+  `o` in the pane and `RET` on a hunk open the files themselves - editable, with
+  their LSP, painted by diff-hl. The pane carries that as the `:sides` sentinel
+  `nitpick-visit` already reads for the worktree, which is also what keeps it
+  from asking for a checkout it does not need.
+- **No base side.** A patch does not name the revision it was taken against,
+  and the index it usually was taken against is not addressable. So `S-RET` and
+  `O` fall back to the file itself and say why, rather than guessing at `HEAD`.
+- **No comments.** A thread is anchored on a pull request's head commit;
+  `nitpick-comment` says so rather than failing at the forge.
+
+Piped from outside a repository the patch is the whole review: it reads, it
+narrows, and opening a file says there is none. The pane is keyed under
+`nitpick-patch-directory` then - no such directory is written to, the pane only
+needs an absolute prefix for its nodes.
+
+The daemon is probed, never started: a ping that goes unanswered means a wedged
+Emacs as often as a missing one, and restarting the editor someone is working
+in is not a thing a `git diff` should do.
+
+## A patch as magit's own sections
+
+`nitpick-patch` is also what `nitpick-pr` is built on, and this is the half they
+share. The patch becomes magit sections rather than text: `magit-diff-wash-diffs`
+only ever reads the buffer in front of it, so inserting the patch and washing it
+in place produces exactly the sections `git diff` would have, and the pane
+narrows to them as usual. Two details make that work:
+
+- magit passes `--no-prefix` to every diff it runs, while git and the forges
+  serve `a/` and `b/`. Left in, every file reads as a rename of itself, so the
+  prefixes are stripped from the headers first - headers only, since a patch of
+  a patch has lines inside its hunks that look like headers.
 - A patch buffer refreshes by re-washing the patch, not by running `git diff`,
   which it has no repository for. That is a major mode of its own
-  (`nitpick-pr-patch-mode`), because `magit-refresh-buffer` derives the refresh
+  (`nitpick-patch-mode`), because `magit-refresh-buffer` derives the refresh
   function from the mode's name.
 
 The pane's file list is read back out of those sections - status from the kept
 header, the rename source from the section, the counts by walking the hunks -
 rather than from a second parse of the patch, so the pane and the diff cannot
 disagree. The counts match `git apply --numstat` file for file.
+
+## Reading a PR without checking it out
+
+`nitpick-pr` takes a pull request - its URL, `owner/repo#number`, or a bare
+number for the repo at hand - and opens the forge's own diff of it in the pane.
+One `gh pr diff`, nothing cloned, nothing fetched, no worktree. `gh pr diff
+<url> | nitpick` reads the same patch; what naming the pull request adds is the
+forge - the checkout below, and the comments a review is for.
 
 What a patch has no answer for is the files. `o` in the pane and `RET` on a
 hunk are the questions that need them, so they are what checks the PR out:
@@ -443,7 +488,8 @@ what magit's range reader takes: `A..B` compares the two endpoints, `A...B`
 compares B against the merge base, and a bare revision is the ordinary review
 of the worktree, so that is what it opens instead.
 
-It is the same patch source `nitpick-pr` uses, with two differences. The diff
+It is the same patch source `nitpick-patch` and `nitpick-pr` use, with two
+differences. The diff
 is magit's own `git diff A..B`, which costs nothing new. And there is nothing
 to check out: both sides are already in the object database, so `o` opens each
 side as the read-only blob git holds, through the same `magit-find-file-noselect`
@@ -541,3 +587,9 @@ emacs --batch -L . -l ert -l nitpick.el -l test/nitpick-test.el \
 The suite is hermetic: no network, no `gh`, no magit. `test/nitpick-test.el`
 replaces the forge with stubs that record what would have been sent and reply
 with canned JSON.
+
+What that cannot cover is the pane itself, which needs real magit and treemacs.
+For that, put every `~/.config/emacs/.local/straight/build-*/` directory on the
+`load-path` of a `-Q --batch` Emacs and drive the commands in a scratch
+repository. Delete stale `.elc` first: Emacs loads the older byte-compiled file
+and only warns.

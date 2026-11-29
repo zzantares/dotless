@@ -10,9 +10,9 @@
 
 ;; `nitpick-pr' reads a pull request the way `gh pr diff | diffnav' does: name
 ;; it by URL, by owner/repo#number or by number, and the pane opens on the
-;; patch the forge serves - no clone, no fetch, no worktree.  The diff beside
-;; it is magit's own, washed out of the patch text rather than read from `git
-;; diff', so the pane's keys all work on it.
+;; patch the forge serves - no clone, no fetch, no worktree.  The patch is a
+;; `nitpick-patch' source, so the diff beside the pane is magit's own and the
+;; pane's keys all work on it; what is here is the forge and the checkout.
 ;;
 ;; What a patch cannot give is the files: there is nothing for `o' to open and
 ;; nothing for `nitpick-comment' to anchor a thread on.  So the first of those
@@ -24,15 +24,10 @@
 ;;; Code:
 
 (require 'nitpick)
+(require 'nitpick-patch)
 (require 'nitpick-tree)
 
-(declare-function magit-diff-mode "magit-diff" ())
-(declare-function magit-diff-wash-diffs "magit-diff" (args &optional limit))
-(declare-function magit-file-at-point "magit-git" (&optional expand assert))
-(declare-function magit-refresh-buffer "magit-mode" (&optional created &rest args))
-(declare-function magit-set-header-line-format "magit-mode" (string))
 (declare-function magit-toplevel "magit-git" (&optional directory))
-(defvar magit-diff-mode-map)
 
 ;;;; Options
 
@@ -41,12 +36,6 @@
 From dotless' pr-tools, which nix pins to a store path: it finds the clone
 the PR names, fetches refs/pull/N/head and leaves it in a sibling worktree."
   :type 'string
-  :group 'nitpick)
-
-(defcustom nitpick-pr-directory (expand-file-name "nitpick" temporary-file-directory)
-  "Where the patches read from the forge are kept.
-One file per pull request, overwritten by the next read of it."
-  :type 'directory
   :group 'nitpick)
 
 (defcustom nitpick-pr-clone 'prefetch
@@ -124,17 +113,11 @@ point is in, which is the only spelling that needs one."
                        (user-error "A bare number names a PR of the repository you are in")))))
      (t (user-error "Not a pull request: %s" spec)))))
 
-(defun nitpick-pr--directory ()
-  "Return `nitpick-pr-directory', made if it is not there yet."
-  (let ((dir (file-name-as-directory nitpick-pr-directory)))
-    (make-directory dir t)
-    dir))
-
 (defun nitpick-pr--dir ()
   "Return the directory `gh' and `git pr' are run from.
 The repository at hand when there is one: `git pr' looks for the clone a URL
 names there first, and a review is usually started from it."
-  (or (magit-toplevel) (nitpick-pr--directory)))
+  (or (magit-toplevel) (nitpick-patch--directory)))
 
 (defun nitpick-pr--patch-file (pr)
   "Return the file PR's patch is kept in."
@@ -143,7 +126,7 @@ names there first, and a review is usually started from it."
            (string-trim (replace-regexp-in-string "[^A-Za-z0-9]+" "-"
                                                   (plist-get pr :label))
                         "-" "-"))
-   (nitpick-pr--directory)))
+   (nitpick-patch--directory)))
 
 (defun nitpick-pr--read (pr)
   "Ask the forge for PR's diff, and return the file it was written to.
@@ -164,144 +147,6 @@ not a document."
         (user-error "%s changes nothing" (plist-get pr :label)))
       (write-region (point-min) (point-max) file nil 'silent))
     file))
-
-;;;; The patch as a magit diff buffer
-
-(defvar-local nitpick-pr--pr nil
-  "The pull request this buffer's patch came from.")
-
-(defvar-local nitpick-pr--file nil
-  "The patch file this buffer was washed from.")
-
-(defun nitpick-pr--buffer-name (pr)
-  "Return the name of the buffer PR's patch is washed into."
-  (format "*nitpick-pr: %s*" (plist-get pr :label)))
-
-(defun nitpick-pr--header-line (pr)
-  "Return the header line of the buffer PR's patch is washed into.
-No leading space: magit's own header line starts with one."
-  (concat (plist-get pr :label) "  not checked out"))
-
-(defun nitpick-pr--strip-prefixes ()
-  "Drop the a/ and b/ path prefixes from the headers of the patch in the buffer.
-magit's washer reads what `git diff --no-prefix\=' writes; a forge serves the
-prefixes, and left in they make every file a rename of itself.  Headers only:
-a patch of a patch has lines inside its hunks that look like headers."
-  (goto-char (point-min))
-  (while (re-search-forward "^diff --git " nil t)
-    (beginning-of-line)
-    (let* ((start (point))
-           ;; A marker: every replacement below shortens the header it is the
-           ;; end of.
-           (end (copy-marker
-                 (save-excursion
-                   (forward-line 1)
-                   (if (re-search-forward "^\\(?:@@\\|diff --git \\)" nil t)
-                       (match-beginning 0)
-                     (point-max))))))
-      (save-restriction
-        (narrow-to-region start end)
-        (when (looking-at "diff --git a/\\(.*\\) b/\\1$")
-          (replace-match "diff --git \\1 \\1"))
-        (while (re-search-forward "^\\(---\\|\\+\\+\\+\\) [ab]/" nil t)
-          (replace-match "\\1 "))
-        (goto-char (point-min))
-        (when (re-search-forward "^Binary files a/\\(.*\\) and b/\\(.*\\) differ$" nil t)
-          (replace-match "Binary files \\1 and \\2 differ")))
-      (goto-char end)
-      (set-marker end nil))))
-
-(defun nitpick-pr--insert (file)
-  "Insert FILE at point, and wash it into magit's own diff sections.
-The washer only ever reads the buffer in front of it, so a patch becomes the
-sections `git diff' would have produced - which is what the pane narrows to."
-  (let ((beg (point)))
-    (goto-char (+ beg (cadr (insert-file-contents file))))
-    (save-restriction
-      (narrow-to-region beg (point))
-      (nitpick-pr--strip-prefixes)
-      (goto-char (point-min))
-      (magit-diff-wash-diffs nil))))
-
-(defun nitpick-pr-visit ()
-  "Check the pull request out, and open the file the point is in.
-`o' in the pane, asked for from the diff: a patch holds no files, so this is
-what fetches them."
-  (interactive)
-  (let ((pr (or nitpick-pr--pr (user-error "Not a patch buffer")))
-        (file (or (magit-file-at-point) (user-error "No file here"))))
-    (nitpick-pr--check-out pr file
-                           (lambda (root) (nitpick-tree--adopt root file)))))
-
-(defun nitpick-pr-comment ()
-  "Say why there is nothing to comment on yet.
-A thread is anchored on the pull request's head commit and on the files it
-names; a patch on its own carries neither."
-  (interactive)
-  (user-error "Not checked out yet: RET on a hunk does that, then comment"))
-
-(defvar nitpick-pr-patch-mode-map
-  (let ((map (make-sparse-keymap)))
-    ;; Remaps, because the keys themselves are bound in magit's section maps,
-    ;; which are text properties and outrank any mode map here.
-    (define-key map [remap nitpick-visit] #'nitpick-pr-visit)
-    (define-key map [remap nitpick-visit-other] #'nitpick-pr-visit)
-    (define-key map [remap nitpick-comment] #'nitpick-pr-comment)
-    map)
-  "Keymap of a patch buffer, on top of `magit-diff-mode-map'.")
-
-(define-derived-mode nitpick-pr-patch-mode magit-diff-mode "Magit Patch"
-  "Major mode for a diff washed from a patch rather than read from git.
-A magit diff buffer in every other way; refreshing it re-washes the patch,
-which is all a diff with no repository behind it can be refreshed from."
-  :group 'nitpick)
-
-(defconst nitpick-pr--definitions
-  '(progn
-     (defun nitpick-pr-patch-refresh-buffer ()
-       "Wash this buffer's patch, again.
-Magit's own refresh for `nitpick-pr-patch-mode': the mode's name is what
-`magit-refresh-buffer' derives this one's from."
-       (magit-set-header-line-format (nitpick-pr--header-line nitpick-pr--pr))
-       (magit-insert-section (diffbuf)
-         (nitpick-pr--insert nitpick-pr--file))))
-  "Held as data until magit is loaded.
-`magit-insert-section' is a macro and magit is deliberately out of scope when
-this file is compiled, the same way `nitpick-tree' holds its treemacs node
-types.  Everything the body calls is a function, compiled as usual.")
-
-(defvar nitpick-pr--defined nil
-  "Whether `nitpick-pr--definitions' has been evaluated.")
-
-(defun nitpick-pr--define ()
-  "Load magit's diff machinery and evaluate the definitions, once."
-  (unless nitpick-pr--defined
-    (require 'magit-diff)
-    (eval nitpick-pr--definitions t)
-    (setq nitpick-pr--defined t)))
-
-(defun nitpick-pr--diff (pr &optional reread)
-  "Return the buffer PR's patch is washed into, washing it if need be.
-With REREAD the patch file is washed again, which is how a second read of the
-same pull request reaches a buffer that is already up.  Never displayed here:
-where the diff goes is the pane's business."
-  (nitpick-pr--define)
-  (let ((buffer (get-buffer (nitpick-pr--buffer-name pr))))
-    (cond
-     ((and buffer reread)
-      (with-current-buffer buffer (magit-refresh-buffer))
-      buffer)
-     (buffer buffer)
-     (t
-      (with-current-buffer (get-buffer-create (nitpick-pr--buffer-name pr))
-        ;; Not the repository the review was started from: magit would send
-        ;; every git call the washer makes into a tree the patch is not of.
-        (setq default-directory (nitpick-pr--directory))
-        (nitpick-pr-patch-mode)
-        (setq-local nitpick-pr--pr pr
-                    nitpick-pr--file (nitpick-pr--patch-file pr))
-        (magit-refresh-buffer t)
-        (current-buffer))))))
 
 ;;;; Checking it out
 
@@ -506,13 +351,24 @@ must not stop a pull request from opening."
 (defvar nitpick-pr--history nil
   "Pull requests `nitpick-pr' has been asked for.")
 
-(defun nitpick-pr--patch (pr file)
-  "Return what the pane needs to drive PR's patch in FILE."
-  (list :label (plist-get pr :label)
-        :file file
-        :diff (lambda () (nitpick-pr--diff pr))
-        :check-out (lambda (file callback)
-                     (nitpick-pr--check-out pr file callback))))
+(defun nitpick-pr--source (pr file)
+  "Return what the pane needs to drive PR's patch in FILE.
+A `nitpick-patch' source: the patch is washed and narrowed the way any other
+is, and what a pull request adds is the checkout both `:visit' and the pane's
+`:check-out' ask for."
+  (let (source)
+    (setq source
+          (list :label (plist-get pr :label)
+                :note "not checked out"
+                :file file
+                :comment "Not checked out yet: RET on a hunk does that, then comment"
+                :visit (lambda (path _line)
+                         (nitpick-pr--check-out
+                          pr path (lambda (root) (nitpick-tree--adopt root path))))
+                :diff (lambda () (nitpick-patch--buffer source))
+                :check-out (lambda (file callback)
+                             (nitpick-pr--check-out pr file callback))))
+    source))
 
 (defun nitpick-pr--root (pr)
   "Return the directory the pane folds PR's paths under.
@@ -521,7 +377,7 @@ and the pane only needs an absolute prefix to key its nodes by.  Named after
 the pull request, so two of them cannot collide."
   (file-name-as-directory
    (expand-file-name (string-replace "/" "-" (plist-get pr :label))
-                     (nitpick-pr--directory))))
+                     (nitpick-patch--directory))))
 
 ;;;###autoload
 (defun nitpick-pr (spec)
@@ -544,9 +400,9 @@ patch already fetched."
          ;; Before the patch is asked for, so the clone and the diff are
          ;; fetched at the same time rather than one after the other.
          (_ (nitpick-pr--prefetch pr))
-         (file (nitpick-pr--read pr)))
-    (nitpick-pr--diff pr 'reread)
-    (nitpick-tree (nitpick-pr--root pr) nil (nitpick-pr--patch pr file))))
+         (source (nitpick-pr--source pr (nitpick-pr--read pr))))
+    (nitpick-patch--buffer source 'reread)
+    (nitpick-tree (nitpick-pr--root pr) nil source)))
 
 (provide 'nitpick-pr)
 

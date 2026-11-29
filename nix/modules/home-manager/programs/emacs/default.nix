@@ -148,11 +148,16 @@ in
     };
   };
 
-  # boom owns the Doom checkout Nix cannot. The darwin extra hands files and
-  # org-protocol URLs to the daemon, built against finalPackage; doom-icon
-  # makes the desktop entry's `Icon=doom` resolve.
+  # boom owns the Doom checkout Nix cannot. nitpick-cli is `git diff | nitpick',
+  # the shell front end for the nitpick package above - a binary, so it goes on
+  # PATH rather than into extraPackages. The darwin extra hands files and
+  # org-protocol URLs to the daemon, built against finalPackage; doom-icon makes
+  # the desktop entry's `Icon=doom` resolve.
   home.packages = lib.optionals enabled (
-    [ pkgs.boom ]
+    [
+      pkgs.boom
+      pkgs.nitpick-cli
+    ]
     ++ lib.optionals isDarwin [
       (pkgs.emacs-client.override { emacs = config.programs.emacs.finalPackage; })
     ]

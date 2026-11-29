@@ -177,6 +177,7 @@
                 fonts
                 wallpapers
                 linear-cli
+                nitpick-cli
                 pr-tools
                 zed-editor
                 ;

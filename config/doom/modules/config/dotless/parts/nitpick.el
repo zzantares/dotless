@@ -22,7 +22,9 @@
 
   ;; the changed-file pane; a second feature, and nix ships no autoloads
   (when (require 'nitpick-tree nil t)
-    ;; `nitpick-pr' opens a PR in that pane without checking it out
+    ;; `nitpick-pr' opens a PR in that pane without checking it out, and
+    ;; `nitpick-patch' a diff Emacs was handed - what `git diff | nitpick' calls
+    (require 'nitpick-patch nil t)
     (require 'nitpick-pr nil t)
     ;; `nitpick-tree-mode-map' alone never sees `d': treemacs' evil state
     ;; enables motion state, which suppresses plain letters. An auxiliary map

@@ -313,6 +313,9 @@ in
 
   pr-tools = final.callPackage ./../pkgs/pr-tools { };
 
+  # `git diff | nitpick' - the shell front end for the emacs package above.
+  nitpick-cli = final.callPackage ./../pkgs/nitpick-cli { };
+
   tea-dash = final.callPackage ./../pkgs/tea-dash { };
 
   rust-batteries = final.callPackage ./../pkgs/rust-batteries { };

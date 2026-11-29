@@ -12,6 +12,7 @@
 (require 'cl-lib)
 (require 'nitpick)
 (require 'nitpick-tree)
+(require 'nitpick-patch)
 (require 'nitpick-pr)
 
 ;;;; Stub helper
@@ -2989,6 +2990,139 @@ sections built by `nitpick-test--section' carry."
               (should-not nitpick-tree--diff-buffer))
           (kill-buffer pane))))))
 
+;;;; A patch Emacs is handed
+
+(defvar nitpick-test--patch
+  "diff --git a/a.el b/a.el\nindex 1..2 100644\n--- a/a.el\n+++ b/a.el\n@@ -1 +1 @@\n-old\n+new\n"
+  "A one-file patch, as git writes one.")
+
+(defun nitpick-test--patch-file (&optional text)
+  "Write TEXT, or a one-file patch, to a temporary file and return its name."
+  (let ((file (make-temp-file "nitpick-test-" nil ".diff"
+                              (or text nitpick-test--patch))))
+    file))
+
+(ert-deftest nitpick-test-patch-label-is-the-patch-file-name ()
+  "What the pane and the header line call a patch nobody named."
+  (should (equal (nitpick-patch--label "/tmp/nitpick/dotless.diff") "dotless.diff")))
+
+(ert-deftest nitpick-test-patch-header-line-keeps-a-note ()
+  "No leading space, and the note only when the source has one."
+  (should (equal (nitpick-patch--header-line '(:label "o/r#7" :note "not checked out"))
+                 "o/r#7  not checked out"))
+  (should (equal (nitpick-patch--header-line '(:label "dotless.diff")) "dotless.diff")))
+
+(ert-deftest nitpick-test-patch-is-a-diff-when-it-names-a-file ()
+  "What magit's washer would find a file in, and what it would not."
+  (let ((diff (nitpick-test--patch-file))
+        (prose (nitpick-test--patch-file "Reviewed the patch, looks fine\n")))
+    (unwind-protect
+        (progn (should (nitpick-patch--diff-p diff))
+               (should-not (nitpick-patch--diff-p prose)))
+      (delete-file diff)
+      (delete-file prose))))
+
+(ert-deftest nitpick-test-patch-of-a-worktree-opens-the-files-on-disk ()
+  "The new side of a piped diff is the worktree it was piped out of."
+  (let ((source (nitpick-patch--source "/tmp/p.diff" "/src/project/")))
+    (should (equal (plist-get source :sides) '(nil . "{worktree}")))
+    (should (functionp (plist-get source :visit)))
+    ;; Never checked out: the files are already there, and `nitpick-tree' reads
+    ;; `:check-out' before it reads anything else.
+    (should-not (plist-get source :check-out))
+    (should-not (plist-get source :note))))
+
+(ert-deftest nitpick-test-patch-with-no-worktree-opens-nothing ()
+  "A patch on its own is the whole review: it reads, and nothing opens."
+  (let ((source (nitpick-patch--source "/tmp/p.diff" nil)))
+    (should (equal (plist-get source :sides) '(nil . nil)))
+    (should-not (plist-get source :visit))
+    (should (equal (plist-get source :note) "no worktree"))))
+
+(ert-deftest nitpick-test-patch-base-side-never-opens ()
+  "A patch does not say which revision it was taken against."
+  (should-not (car (plist-get (nitpick-patch--source "/tmp/p.diff" "/src/p/") :sides))))
+
+(ert-deftest nitpick-test-patch-pane-root-is-the-worktree ()
+  "So the pane's nodes key by the same paths the patch names."
+  (should (equal (nitpick-patch--pane-root "/tmp/p.diff" "/src/project")
+                 "/src/project/")))
+
+(ert-deftest nitpick-test-patch-pane-root-without-one-is-named-after-the-patch ()
+  "Nothing is written there; the pane only needs an absolute prefix."
+  (let ((nitpick-patch-directory "/tmp/nitpick-test"))
+    (should (equal (nitpick-patch--pane-root "/elsewhere/p.diff" nil)
+                   "/tmp/nitpick-test/p.diff/"))))
+
+(ert-deftest nitpick-test-patch-visit-asks-the-source-for-the-file ()
+  "RET in a patch buffer: the file at point, at the line its new side has."
+  (let ((asked nil))
+    (with-temp-buffer
+      (setq-local nitpick-patch--source
+                  (list :visit (lambda (file line) (setq asked (list file line)))))
+      (nitpick-test--with-stubs
+          ((magit-file-at-point (lambda (&rest _) "a.el"))
+           (nitpick--visit-line (lambda (_side) 12)))
+        (nitpick-patch-visit)
+        (should (equal asked '("a.el" 12)))))))
+
+(ert-deftest nitpick-test-patch-visit-says-when-there-is-nothing-to-open ()
+  "A patch with no worktree and no pull request behind it."
+  (with-temp-buffer
+    (setq-local nitpick-patch--source '(:label "p.diff"))
+    (nitpick-test--with-stubs
+        ((magit-file-at-point (lambda (&rest _) "a.el")))
+      (should-error (nitpick-patch-visit) :type 'user-error))))
+
+(ert-deftest nitpick-test-patch-comment-says-what-the-source-says ()
+  "A pull request explains how to get one; a bare patch says there is none."
+  (with-temp-buffer
+    (setq-local nitpick-patch--source '(:comment "Not checked out yet"))
+    (should (equal (cadr (should-error (nitpick-patch-comment) :type 'user-error))
+                   "Not checked out yet")))
+  (with-temp-buffer
+    (setq-local nitpick-patch--source '(:label "p.diff"))
+    (should (string-match-p "pull request"
+                            (cadr (should-error (nitpick-patch-comment)
+                                                :type 'user-error))))))
+
+(ert-deftest nitpick-test-patch-command-opens-the-pane-on-the-patch ()
+  "The pane is keyed by the worktree, and driven by the patch's own source."
+  (let ((file (nitpick-test--patch-file))
+        (opened nil))
+    (unwind-protect
+        (nitpick-test--with-stubs
+            ((nitpick-patch--root (lambda (_dir) "/src/project/"))
+             (nitpick-patch--buffer (lambda (&rest _) (current-buffer)))
+             (nitpick-tree (lambda (root revision source)
+                             (setq opened (list root revision source)))))
+          (nitpick-patch file "/src/project/sub")
+          (should (equal (nth 0 opened) "/src/project/"))
+          (should-not (nth 1 opened))
+          (should (equal (plist-get (nth 2 opened) :file) file)))
+      (delete-file file))))
+
+(ert-deftest nitpick-test-patch-command-refuses-what-holds-no-diff ()
+  "Rather than opening a pane with nothing in it."
+  (let ((file (nitpick-test--patch-file "no diff here\n")))
+    (unwind-protect
+        (nitpick-test--with-stubs
+            ((nitpick-tree (lambda (&rest _) (error "Opened a pane"))))
+          (should-error (nitpick-patch file nil) :type 'user-error))
+      (delete-file file))))
+
+(ert-deftest nitpick-test-patch-command-refuses-what-it-cannot-read ()
+  "The shell front end spools to a file; a missing one is a failed spool."
+  (nitpick-test--with-stubs
+      ((nitpick-tree (lambda (&rest _) (error "Opened a pane"))))
+    (should-error (nitpick-patch "/tmp/nitpick-test-missing.diff" nil)
+                  :type 'user-error)))
+
+(ert-deftest nitpick-test-patch-worktree-visit-refuses-a-file-that-is-gone ()
+  "A patch can name a file the worktree no longer has."
+  (should-error (nitpick-patch--worktree-visit "/src/project/" "gone.el" 1)
+                :type 'user-error))
+
 ;;;; Naming a pull request
 
 (ert-deftest nitpick-test-pr-parses-a-github-url ()
@@ -3034,52 +3168,81 @@ sections built by `nitpick-test--section' carry."
   "A branch name is not one, and must not be read as a number either."
   (should-error (nitpick-pr--parse "origin/master") :type 'user-error))
 
+(ert-deftest nitpick-test-pr-source-carries-the-checkout-and-the-caveats ()
+  "What a pull request adds to a patch: the files, and why it has none yet."
+  (let ((source (nitpick-pr--source '(:label "o/r#7" :ref "u" :dir "/d") "/tmp/p.diff")))
+    (should (equal (plist-get source :label) "o/r#7"))
+    (should (equal (plist-get source :note) "not checked out"))
+    (should (functionp (plist-get source :check-out)))
+    (should (functionp (plist-get source :visit)))
+    (should (string-match-p "RET on a hunk" (plist-get source :comment)))
+    ;; No `:sides': a patch holds neither side, so `o' checks the PR out.
+    (should-not (plist-get source :sides))))
+
+(ert-deftest nitpick-test-pr-source-hands-the-file-to-the-checkout ()
+  "Both ways in: the pane's `:check-out', and `:visit' from the diff buffer.
+`git pr' is told what is being opened, so a joined job can say so."
+  (let ((pr '(:label "o/r#7" :ref "u" :dir "/d"))
+        (asked nil))
+    (nitpick-test--with-stubs
+        ((nitpick-pr--check-out (lambda (pr file callback)
+                                  (setq asked (list (plist-get pr :label) file))
+                                  (funcall callback "/tmp/wt")))
+         (nitpick-tree--adopt (lambda (root file) (list root file))))
+      (let ((source (nitpick-pr--source pr "/tmp/p.diff")))
+        (should (equal (funcall (plist-get source :check-out) "a.el" #'identity)
+                       "/tmp/wt"))
+        (should (equal asked '("o/r#7" "a.el")))
+        (should (equal (funcall (plist-get source :visit) "b.el" 3)
+                       '("/tmp/wt" "b.el")))
+        (should (equal asked '("o/r#7" "b.el")))))))
+
 (ert-deftest nitpick-test-pr-patch-file-is-named-after-the-label ()
   "One file per pull request, and nothing in the name that needs quoting."
-  (let ((nitpick-pr-directory "/tmp/nitpick-test"))
+  (let ((nitpick-patch-directory "/tmp/nitpick-test"))
     (should (equal (file-name-nondirectory
                     (nitpick-pr--patch-file '(:label "o/r#42")))
                    "o-r-42.diff"))))
 
-;;;; The patch as magit's own sections
+;;;; A patch as magit's own sections
 
 (defun nitpick-test--stripped (patch)
   "Return PATCH with the a/ and b/ prefixes taken out of its headers."
   (with-temp-buffer
     (insert patch)
-    (nitpick-pr--strip-prefixes)
+    (nitpick-patch--strip-prefixes)
     (buffer-string)))
 
-(ert-deftest nitpick-test-pr-strips-the-path-prefixes ()
+(ert-deftest nitpick-test-patch-strips-the-path-prefixes ()
   "magit's washer reads what `--no-prefix' writes; a forge serves prefixes."
   (should (equal (nitpick-test--stripped
                   "diff --git a/src/a.el b/src/a.el\nindex 1..2 100644\n--- a/src/a.el\n+++ b/src/a.el\n@@ -1 +1 @@\n-old\n+new\n")
                  "diff --git src/a.el src/a.el\nindex 1..2 100644\n--- src/a.el\n+++ src/a.el\n@@ -1 +1 @@\n-old\n+new\n")))
 
-(ert-deftest nitpick-test-pr-strips-a-path-with-a-space-in-it ()
+(ert-deftest nitpick-test-patch-strips-a-path-with-a-space-in-it ()
   "git quotes the unusual characters but not a space, so the names are equal."
   (should (equal (nitpick-test--stripped "diff --git a/with space.el b/with space.el\n")
                  "diff --git with space.el with space.el\n")))
 
-(ert-deftest nitpick-test-pr-keeps-dev-null ()
+(ert-deftest nitpick-test-patch-keeps-dev-null ()
   "The side an added or deleted file does not have is not a path."
   (should (equal (nitpick-test--stripped
                   "diff --git a/new.el b/new.el\nnew file mode 100644\n--- /dev/null\n+++ b/new.el\n")
                  "diff --git new.el new.el\nnew file mode 100644\n--- /dev/null\n+++ new.el\n")))
 
-(ert-deftest nitpick-test-pr-keeps-both-names-of-a-rename ()
+(ert-deftest nitpick-test-patch-keeps-both-names-of-a-rename ()
   "The two names differ, so only the ones git writes unprefixed stand."
   (should (equal (nitpick-test--stripped
                   "diff --git a/old.el b/new.el\nrename from old.el\nrename to new.el\n--- a/old.el\n+++ b/new.el\n")
                  "diff --git a/old.el b/new.el\nrename from old.el\nrename to new.el\n--- old.el\n+++ new.el\n")))
 
-(ert-deftest nitpick-test-pr-strips-a-binary-header ()
+(ert-deftest nitpick-test-patch-strips-a-binary-header ()
   "A binary file has no `---' lines, so this header is the only name magit gets."
   (should (equal (nitpick-test--stripped
                   "diff --git a/logo.png b/logo.png\nindex 1..2 100644\nBinary files a/logo.png and b/logo.png differ\n")
                  "diff --git logo.png logo.png\nindex 1..2 100644\nBinary files logo.png and logo.png differ\n")))
 
-(ert-deftest nitpick-test-pr-leaves-a-patch-of-a-patch-alone ()
+(ert-deftest nitpick-test-patch-leaves-a-patch-of-a-patch-alone ()
   "Inside a hunk, a line that looks like a header is content."
   (let ((patch (concat "diff --git a/p.diff b/p.diff\n"
                        "--- a/p.diff\n"
@@ -3095,14 +3258,14 @@ sections built by `nitpick-test--section' carry."
                            "-diff --git a/x b/x\n"
                            "+--- a/y\n")))))
 
-(ert-deftest nitpick-test-pr-patch-buffer-remaps-the-visit-keys ()
+(ert-deftest nitpick-test-patch-buffer-remaps-the-visit-keys ()
   "RET on a hunk is bound in magit's section maps, which outrank a mode map."
-  (should (eq (lookup-key nitpick-pr-patch-mode-map [remap nitpick-visit])
-              #'nitpick-pr-visit))
-  (should (eq (lookup-key nitpick-pr-patch-mode-map [remap nitpick-visit-other])
-              #'nitpick-pr-visit))
-  (should (eq (lookup-key nitpick-pr-patch-mode-map [remap nitpick-comment])
-              #'nitpick-pr-comment)))
+  (should (eq (lookup-key nitpick-patch-mode-map [remap nitpick-visit])
+              #'nitpick-patch-visit))
+  (should (eq (lookup-key nitpick-patch-mode-map [remap nitpick-visit-other])
+              #'nitpick-patch-visit))
+  (should (eq (lookup-key nitpick-patch-mode-map [remap nitpick-comment])
+              #'nitpick-patch-comment)))
 
 ;;;; Checking a pull request out
 
