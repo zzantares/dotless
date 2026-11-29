@@ -37,9 +37,10 @@ in
         vterm
         multi-vterm
 
-        # Terminal backend for claude-code-ide only; Doom's :term keeps vterm.
+        # The terminal, for Doom's :term module and claude-code-ide alike.
         # nixpkgs builds ghostel-module.so with zig, so nothing is fetched at
-        # runtime, which ghostel otherwise does on first use.
+        # runtime, which ghostel otherwise does on first use. Doom's own :term
+        # ghostel pin stays inert: `:built-in t' in packages.el sets :ignore.
         ghostel
         evil-ghostel
 

@@ -149,7 +149,7 @@ in
         "vc"
 
         ":term"
-        "vterm"
+        "(ghostel +everywhere)"
 
         ":checkers"
         "syntax"
