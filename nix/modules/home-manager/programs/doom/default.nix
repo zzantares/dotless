@@ -257,6 +257,7 @@ in
         "clojure"
         "emmet"
         "vterm"
+        "compile"
         "ghostel"
         "gptel"
         "claude-code-ide"
