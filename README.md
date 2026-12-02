@@ -304,6 +304,19 @@ Override any option using the standard NixOS module system:
 programs.git.settings.github.user = lib.mkForce "my-github-user";
 ```
 
+Override an overlay package's arguments with `.override`, for the few packages
+that take one. `boom` takes the Doom revision that way:
+
+```nix
+nixpkgs.overlays = [ (final: prev: { boom = prev.boom.override { doomRev = "…"; }; }) ];
+```
+
+Or repoint the input it comes from, which is usually what you want:
+
+```nix
+inputs.dotless.inputs.doomemacs.url = "github:doomemacs/doomemacs/<rev>";
+```
+
 ### Zed
 
 Zed's two config files layer differently, so dotless ships them differently.
@@ -373,6 +386,29 @@ For live editing, `profile.liveOverrides.doom` takes a list of paths relative to
 ghostel is the only terminal in it, for Doom's `:term` and for claude-code-ide
 alike. The [module README](nix/modules/home-manager/programs/doom/README.md)
 covers that wiring and the escape hatches in `+everywhere`.
+
+That module ships the config. Doom itself is a git checkout, which Nix cannot
+own, so `boom` manages it: `boom install` clones it, `boom upgrade` re-clones
+and reinstalls, rolling back on failure. Both land on PATH with the `emacs`
+module.
+
+Which Doom you get is pinned by the `doomemacs` flake input, taken source-only
+for its revision alone. So it moves like any other input:
+
+```sh
+nix flake update doomemacs   # bump the pin
+boom upgrade                 # realize it on this machine
+```
+
+Those are two steps on purpose, because the second one re-clones, recompiles and
+restarts your Emacs daemon. Until it runs, the lock names a newer Doom than the
+disk, the way `flake.lock` outruns a system you have not switched yet. A switch
+warns when the two differ rather than acting on its own.
+
+`boom upgrade` therefore means "reinstall at the pinned revision", not "take
+upstream's latest". Two consequences worth knowing: the checkout is left
+detached, so Doom's own `doom upgrade` does not work there, and `DOOM_REF=<ref>`
+overrides the pin for one run, accepting a revision, tag or branch.
 
 ### NeoVim
 
