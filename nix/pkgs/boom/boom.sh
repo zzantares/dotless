@@ -11,7 +11,8 @@
 # and the daemon; Doom itself is a git checkout, which is why this is a script
 # and not a derivation.
 #
-# Environment: DOOM_DIR (default $XDG_CONFIG_HOME/emacs), DOOM_REPO, DOOM_REF.
+# Environment: DOOM_DIR (default $XDG_CONFIG_HOME/emacs), DOOM_REPO, and DOOM_REF
+# to override the pinned revision for one run (a rev, tag or branch all work).
 
 # The Emacs module of dotless's shared shell library; wt_emacs_restart branches
 # launchd vs systemd. DOTLESS_SH_LIB is the library directory in the store,
@@ -29,7 +30,7 @@ case "$OSTYPE" in
 esac
 
 doom_repo="${DOOM_REPO:-https://github.com/doomemacs/doomemacs}"
-doom_ref="${DOOM_REF:-master}"
+doom_ref="${DOOM_REF:-$DOOM_PINNED_REV}"
 doom_dir="${DOOM_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/emacs}"
 tmp="${TMPDIR:-/tmp}"
 
@@ -50,8 +51,20 @@ EOF
 }
 
 # Clone + set up. Kept as one unit so `upgrade` can roll back on either half.
+#
+# Fetched by ref rather than `clone --branch`, which rejects a bare commit: the
+# pin is a revision. One fetch covers a rev, a tag and a branch alike. The
+# checkout is left detached, so Doom's own `doom upgrade` will not work - the
+# revision comes from dotless now.
+#
+# `doom install` is what initializes the sources/doom+ submodule, and it reads
+# the gitlink of whatever revision is checked out, so the pin fixes the module
+# tree too.
 install_doom() {
-	git clone --depth 1 --branch "$doom_ref" "$doom_repo" "$doom_dir" &&
+	git init -q "$doom_dir" &&
+		git -C "$doom_dir" remote add origin "$doom_repo" &&
+		git -C "$doom_dir" fetch --depth 1 -q origin "$doom_ref" &&
+		git -C "$doom_dir" checkout -q FETCH_HEAD &&
 		"$doom_dir/bin/doom" install "${doom_install_flags[@]}" &&
 		"$doom_dir/bin/doom" sync
 }

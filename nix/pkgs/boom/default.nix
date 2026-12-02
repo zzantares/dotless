@@ -2,6 +2,7 @@
   writeShellApplication,
   git,
   coreutils,
+  doomRev,
 }:
 
 # boom - bootstrap Doom. Its lifecycle (clone, `doom install`, `doom sync`) is a
@@ -26,7 +27,18 @@ writeShellApplication {
 
   # Exported above the script body, so the source line below reads as a normal
   # variable rather than a build-time placeholder, and no caller can repoint it.
-  runtimeEnv.DOTLESS_SH_LIB = "${shLib}";
+  #
+  # The Doom revision is a second variable rather than DOOM_REF itself for that
+  # same reason: runtimeEnv emits an unconditional export, which would destroy
+  # the per-invocation DOOM_REF override the script advertises.
+  runtimeEnv = {
+    DOTLESS_SH_LIB = "${shLib}";
+    DOOM_PINNED_REV = doomRev;
+  };
+
+  # So a module can read the pin off pkgs.boom instead of having `inputs`
+  # threaded to it; the emacs module warns on a switch when it has moved.
+  passthru = { inherit doomRev; };
 
   text = builtins.readFile ./boom.sh;
 }

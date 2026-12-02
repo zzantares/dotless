@@ -39,6 +39,13 @@
     simple-english.url = "github:AminBlg/SimpleEnglish";
     simple-english.flake = false;
 
+    # Doom is a git checkout boom owns, not a Nix package. Source-only, taken
+    # for its revision alone: that is what boom clones, so
+    # `nix flake update doomemacs` is how Doom moves. Consumers override it with
+    # `dotless.inputs.doomemacs.url`.
+    doomemacs.url = "github:doomemacs/doomemacs";
+    doomemacs.flake = false;
+
     zed-editor.url = "github:zed-industries/zed?ref=v1.24.2";
     zed-editor.inputs.nixpkgs.follows = "nixpkgs";
 

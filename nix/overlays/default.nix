@@ -96,7 +96,7 @@ in
 
   claude-code = final.callPackage ./../pkgs/claude-code { };
 
-  boom = final.callPackage ./../pkgs/boom { };
+  boom = final.callPackage ./../pkgs/boom { doomRev = inputs.doomemacs.rev; };
 
   # Ship `nitpick' through the emacs package scope so any consumer can pull it
   # in with `programs.emacs.extraPackages = epkgs: [ epkgs.nitpick ];'.
