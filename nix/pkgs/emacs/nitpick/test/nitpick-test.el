@@ -1663,6 +1663,20 @@ run before diff-hl has defined them."
       (nitpick-tree-close)
       (should-not (buffer-local-value 'nitpick-tree-diff-mode diff)))))
 
+(ert-deftest nitpick-test-tree-suspend-buries-what-it-takes-off-screen ()
+  "Both ways out put the pane at the back of the buffer list."
+  (nitpick-test--with-windows (pane file)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (pane-window (selected-window))
+          (file-window (split-window)))
+      (set-window-buffer pane-window pane)
+      (set-window-buffer file-window file)
+      (select-window file-window)
+      (switch-to-buffer pane)
+      (switch-to-buffer file)
+      (nitpick-tree--suspend)
+      (should (eq (car (last (buffer-list))) pane)))))
+
 (ert-deftest nitpick-test-tree-suspend-keeps-the-diff-claimed ()
   "A review left for a file is still the pane's: `q' there still closes it."
   (nitpick-test--with-windows (pane diff)

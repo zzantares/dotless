@@ -1170,8 +1170,11 @@ Nothing is closed - `nitpick-tree' puts the pane back on the line the point
 was on, with the diff beside it - and the painting stays on, since the file
 this ends on is one the review changed.
 
-`q' from the pane or its diff is what closes a review for good."
+`q' from the pane or its diff is the other way out: that one gives the frame
+back, widens the diff and turns the painting off.  Both bury what they take
+off screen, and both leave the review to be put back."
   (let* ((pane (get-buffer nitpick-tree-buffer-name))
+         (untracked (get-buffer nitpick-tree-untracked-buffer-name))
          (windows (append (and pane (get-buffer-window-list pane nil nil))
                           (and (buffer-live-p nitpick-tree--diff-buffer)
                                (get-buffer-window-list
@@ -1183,7 +1186,12 @@ this ends on is one the review changed.
       (when (and (window-live-p window)
                  (not (eq window (selected-window)))
                  (not (one-window-p)))
-        (delete-window window)))))
+        (delete-window window)))
+    ;; Off screen and out of the way: `C-x b' is for the files being worked
+    ;; on, not for a pane the review key is what puts back.
+    (dolist (aside (list pane untracked))
+      (when (buffer-live-p aside)
+        (bury-buffer aside)))))
 
 (defun nitpick-tree--visit-leaves (fn &rest args)
   "Call FN with ARGS, and leave the review if it was the pane's diff asking.
