@@ -20,9 +20,9 @@
         :n "," #'ghostel-previous-hyperlink
         :n "f" #'ghostel-find-file-at-point))
 
-;; Upstream's prefix-arg path reads `buffer-name' as a variable where the dlet
-;; bound `ghostel-buffer-name', so C-u SPC o t errors instead of re-rooting the
-;; terminal. Droppable once doomemacs/modules fixes the reference.
+;; C-u SPC o t errors: upstream reads `buffer-name' where the dlet bound
+;; `ghostel-buffer-name'. Fixed in doomemacs/modules 093669bd0. Drop this once
+;; Doom core's sources/doom+ submodule pin reaches it.
 (defadvice! zz/ghostel-toggle-respawn-a (fn &optional arg)
   "Kill the popup for this project, then toggle."
   :around #'+ghostel/toggle

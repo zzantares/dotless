@@ -67,10 +67,25 @@ ghostel's own link navigation.
 `ghostel-shell` reads `$SHELL` from the default `process-environment`, and falls
 back to `/bin/sh` when that is unset. Nothing here pins a shell path.
 
-`C-u SPC o t` hits an upstream bug at doomemacs/modules v26.09:
-`+ghostel/toggle` reads `buffer-name` as a variable where its `dlet` bound
-`ghostel-buffer-name`. `parts/ghostel.el` advises around it. Drop the advice once
-upstream fixes the reference.
+`C-u SPC o t` hits an upstream bug: `+ghostel/toggle` reads `buffer-name` as a
+variable where its `dlet` bound `ghostel-buffer-name`, so the prefix argument
+errors instead of re-rooting the terminal. `parts/ghostel.el` advises around it.
+
+That advice is removable the moment it stops being needed, which is not yet.
+The bug is fixed upstream in `doomemacs/modules` `093669bd0`
+([#81](https://github.com/doomemacs/modules/issues/81)), but the module tree is
+a git submodule of Doom core at `sources/doom+`, so the version you run is the
+commit Doom core's gitlink names, not whatever `doomemacs/modules` master holds.
+Doom core has not bumped that pin past the fix, so `boom upgrade` brings newer
+Doom with the same bug.
+
+To tell whether the advice can go, compare the pin against the fix:
+
+```sh
+git -C ~/.config/emacs ls-tree HEAD sources/doom+
+# then, in a doomemacs/modules checkout:
+git merge-base --is-ancestor 093669bd0 <that sha> && echo "fix present, drop the advice"
+```
 
 ## Composing this module
 
