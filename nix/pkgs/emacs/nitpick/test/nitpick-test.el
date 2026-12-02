@@ -1652,6 +1652,20 @@ run before diff-hl has defined them."
             (should (buffer-live-p (get-buffer nitpick-tree-buffer-name)))))
       (kill-buffer nitpick-tree-buffer-name))))
 
+(ert-deftest nitpick-test-tree-close-deletes-the-pane-it-was-pressed-in ()
+  "`q' is pressed in the pane, so its own window is the one that must go."
+  (nitpick-test--with-windows (pane other)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (nitpick-tree--painted nil)
+          (nitpick-tree--window-config nil))
+      (set-window-buffer (selected-window) other)
+      (let ((pane-window (split-window)))
+        (set-window-buffer pane-window pane)
+        (select-window pane-window)
+        (nitpick-tree-close)
+        (should-not (nitpick-tree--window))
+        (should (buffer-live-p pane))))))
+
 (ert-deftest nitpick-test-tree-close-releases-the-diff ()
   "Off screen the diff is a magit buffer again: no pane, no `j' and no `q'."
   (nitpick-test--with-windows (diff)

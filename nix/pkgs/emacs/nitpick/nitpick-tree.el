@@ -1162,6 +1162,21 @@ there is nothing else it could mean, so the review comes back."
                (buffer-local-value 'nitpick-tree--revision buffer)
                (buffer-local-value 'nitpick-tree--patch buffer)))))
 
+(defun nitpick-tree--own-buffers ()
+  "Return the live buffers a review owns: the pane and the untracked preview.
+Not the diff, which is magit's own buffer and outlives any one review."
+  (seq-filter #'buffer-live-p
+              (list (get-buffer nitpick-tree-buffer-name)
+                    (get-buffer nitpick-tree-untracked-buffer-name))))
+
+(defun nitpick-tree--review-windows ()
+  "Return every window a review is on screen in, on any frame.
+Its own buffers and its diff: what `nitpick-tree--suspend' takes off screen."
+  (seq-mapcat (lambda (buffer) (get-buffer-window-list buffer nil t))
+              (append (nitpick-tree--own-buffers)
+                      (and (buffer-live-p nitpick-tree--diff-buffer)
+                           (list nitpick-tree--diff-buffer)))))
+
 (defun nitpick-tree--suspend ()
   "Take the review off screen, keeping everything it holds.
 Where opening a file ends: the file is what the frame is for from here, so
@@ -1170,28 +1185,21 @@ Nothing is closed - `nitpick-tree' puts the pane back on the line the point
 was on, with the diff beside it - and the painting stays on, since the file
 this ends on is one the review changed.
 
-`q' from the pane or its diff is the other way out: that one gives the frame
-back, widens the diff and turns the painting off.  Both bury what they take
-off screen, and both leave the review to be put back."
-  (let* ((pane (get-buffer nitpick-tree-buffer-name))
-         (untracked (get-buffer nitpick-tree-untracked-buffer-name))
-         (windows (append (and pane (get-buffer-window-list pane nil nil))
-                          (and (buffer-live-p nitpick-tree--diff-buffer)
-                               (get-buffer-window-list
-                                nitpick-tree--diff-buffer nil nil)))))
-    (dolist (window windows)
-      ;; Never the window the file just landed in, and never the last one:
-      ;; deleting either is how a "jump out" would end up with nothing on
-      ;; screen at all.
-      (when (and (window-live-p window)
-                 (not (eq window (selected-window)))
-                 (not (one-window-p)))
-        (delete-window window)))
-    ;; Off screen and out of the way: `C-x b' is for the files being worked
-    ;; on, not for a pane the review key is what puts back.
-    (dolist (aside (list pane untracked))
-      (when (buffer-live-p aside)
-        (bury-buffer aside)))))
+Both ways out of a review are this, and `nitpick-tree-close' is this plus
+undoing what the review turned on, so one function says what leaving the
+screen means and the two cannot drift apart."
+  (dolist (window (nitpick-tree--review-windows))
+    ;; The sole window of a frame cannot be deleted, and a review opened in
+    ;; one is no reason to fail.  Windows holding anything else are not here:
+    ;; the list is of windows showing the review's own buffers, and the file
+    ;; just opened took its window over.
+    (when (and (window-live-p window)
+               (eq (window-deletable-p window) t))
+      (delete-window window)))
+  ;; Buried, not killed: `C-x b' is for the files being worked on, and the
+  ;; review comes back with the key that opened it.
+  (dolist (buffer (nitpick-tree--own-buffers))
+    (bury-buffer buffer)))
 
 (defun nitpick-tree--visit-leaves (fn &rest args)
   "Call FN with ARGS, and leave the review if it was the pane's diff asking.
@@ -1336,20 +1344,15 @@ Buried rather than killed, the way magit buries its own buffers, so
 prefix argument is how to ask for a new one, and another repository gets its
 own review rather than this one back."
   (interactive)
-  (let ((buffer (get-buffer nitpick-tree-buffer-name))
-        (untracked (get-buffer nitpick-tree-untracked-buffer-name)))
-    (dolist (window (and buffer (get-buffer-window-list buffer nil t)))
-      (when (window-live-p window)
-        (delete-window window)))
+  (let ((untracked (get-buffer nitpick-tree-untracked-buffer-name)))
+    ;; Off screen the same way `o' puts it, then give back what opening took:
+    ;; the layout, the painting, and the diff, which is a magit buffer again
+    ;; with no pane for `j' to step back to and nothing for `q' to close.
+    (nitpick-tree--suspend)
     (nitpick-tree--unpaint)
     (nitpick-tree--widen)
-    ;; A magit diff again until the review is back on screen: `j' has no pane
-    ;; to step back to and `q' nothing to close.
     (nitpick-tree--release nitpick-tree--diff-buffer)
     (nitpick-tree--release untracked)
-    (dolist (dead (list buffer untracked))
-      (when (buffer-live-p dead)
-        (bury-buffer dead)))
     (nitpick-tree--give-frame-back)))
 
 (defun nitpick-tree--display (buffer)
