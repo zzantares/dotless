@@ -422,8 +422,8 @@ in
 
   # Flags the current session as needing input, for the Claude Code Notification
   # hook. herdr: its own notification, which prefix+shift+O then focuses. tmux: an
-  # option the status bar reads. wezterm: a marker on the tab title, cleared again
-  # by wezterm.lua when you switch to that workspace.
+  # option the status bar reads, cleared by the pane-focus-in hook. wezterm: a tab
+  # title marker, cleared by wezterm.lua when you switch to that workspace.
   #
   # herdr comes first: it runs inside a terminal, so WEZTERM_PANE is set there too.
   claude-attention = final.writeShellScriptBin "claude-attention" ''
@@ -431,7 +431,16 @@ in
     if [ "''${HERDR_ENV:-}" = 1 ] && command -v herdr >/dev/null 2>&1; then
       herdr notification show "Claude - Needs Input" --sound request >/dev/null 2>&1
     elif [ -n "''${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
-      tmux set-option @claude_attention 1
+      # Skip the mark when this pane is already on screen in a focused terminal:
+      # no focus event follows, so pane-focus-in would never clear it.
+      # -t is required; without it tmux resolves the client's pane, not ours.
+      onscreen=$(tmux display-message -p -t "$TMUX_PANE" \
+        '#{&&:#{pane_active},#{window_active}}')
+      flags=$(tmux list-clients -t "$TMUX_PANE" -F '#{client_flags}')
+      if [ "$onscreen" = 1 ] && [[ $flags == *focused* ]]; then
+        exit 0
+      fi
+      tmux set-option -t "$TMUX_PANE" @claude_attention 1
     elif [ -n "''${WEZTERM_PANE:-}" ] && command -v wezterm >/dev/null 2>&1; then
       title=$(wezterm cli list --format json 2>/dev/null |
         ${final.jq}/bin/jq -r --argjson p "$WEZTERM_PANE" \

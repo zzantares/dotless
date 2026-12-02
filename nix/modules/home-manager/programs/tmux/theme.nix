@@ -68,7 +68,7 @@
       set -g status-left "#[fg=${green},bg=${gray}] #S "
 
       # `yellow` is the ANSI slot, so it tracks the terminal palette on its own.
-      set -g status-right "#[fg=yellow]#(${claudeStatus} #S)#[default] %H:%M"
+      set -g status-right "#[fg=yellow]#(${claudeStatus})#[default] %H:%M"
 
       setw -g window-status-format "#[fg=${bg},bg=${blue}] #I #[fg=${fg},bg=${gray}] #{?window_name,#{b:window_name},#{b:pane_current_command}} "
       setw -g window-status-current-format "#[fg=${bg},bg=${orange}] #I #[fg=${fg},bg=${bg}] #{?window_name,#{b:window_name},#{b:pane_current_command}} "
