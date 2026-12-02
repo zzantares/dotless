@@ -4,7 +4,7 @@
 #
 # Usage:
 #   boom install    clone Doom into $DOOM_DIR, run doom install + sync
-#   boom upgrade    re-clone and reinstall, rolling back on failure
+#   boom upgrade    reinstall at the pinned revision, rolling back on failure
 #   boom activate   clear a stray ~/.emacs.d and restart the daemon
 #
 # install and upgrade both activate when they finish. Nix owns the Emacs binary
@@ -43,8 +43,9 @@ usage() {
 	cat >&2 <<'EOF'
 usage:
   boom install    clone Doom, then run `doom install` and `doom sync`
-  boom upgrade    re-clone and reinstall, restoring the old checkout if either
-                  step fails
+  boom upgrade    reinstall at the pinned revision, restoring the old checkout
+                  if either step fails. A no-op when that revision is already
+                  checked out; pass --force to rebuild anyway
   boom activate   move a stray ~/.emacs.d aside and restart the Emacs daemon so
                   it picks Doom up
 EOF
@@ -99,8 +100,28 @@ cmd_install() {
 	echo "Doom installed at $doom_dir"
 }
 
+# Reinstalling a revision that is already checked out costs minutes and
+# restarts the daemon to arrive where it started, and `just upgrade` runs this
+# every time. Only a full sha can be compared without a network round trip, so
+# a tag or branch passed through DOOM_REF always rebuilds.
 cmd_upgrade() {
+	local force=
+	case "${1:-}" in
+		"") ;;
+		-f | --force) force=1 ;;
+		*) die "unknown option for upgrade: $1" ;;
+	esac
+
 	[[ -d "$doom_dir" ]] || die "no Doom at $doom_dir - run 'boom install' first"
+
+	if [[ -z "$force" && "$doom_ref" =~ ^[0-9a-f]{40}$ ]]; then
+		local head
+		head="$(git -C "$doom_dir" rev-parse HEAD 2>/dev/null || true)"
+		if [[ "$head" == "$doom_ref" ]]; then
+			echo "Doom is already at ${doom_ref:0:9}, nothing to do (--force rebuilds anyway)"
+			return 0
+		fi
+	fi
 
 	local backup
 	backup="$tmp/emacs-$(date +%Y%m%d-%H%M%S)"
@@ -120,7 +141,7 @@ cmd_upgrade() {
 
 case "${1:-}" in
 	install) cmd_install ;;
-	upgrade) cmd_upgrade ;;
+	upgrade) cmd_upgrade "${2:-}" ;;
 	activate) cmd_activate ;;
 	-h | --help | help)
 		usage
