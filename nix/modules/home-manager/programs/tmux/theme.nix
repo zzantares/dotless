@@ -70,7 +70,10 @@
       # `yellow` is the ANSI slot, so it tracks the terminal palette on its own.
       set -g status-right "#[fg=yellow]#(${claudeStatus})#[default] %H:%M"
 
-      setw -g window-status-format "#[fg=${bg},bg=${blue}] #I #[fg=${fg},bg=${gray}] #{?window_name,#{b:window_name},#{b:pane_current_command}} "
+      # `@claude_attention` marks a window Claude is waiting on. Only the inactive
+      # format carries it: focusing a window clears the flag anyway. Compare to 1
+      # rather than testing emptiness, or a stale `0` on any scope marks the lot.
+      setw -g window-status-format "#[fg=${bg},bg=${blue}] #I #[fg=${fg},bg=${gray}] #{?#{==:#{@claude_attention},1},● ,}#{?window_name,#{b:window_name},#{b:pane_current_command}} "
       setw -g window-status-current-format "#[fg=${bg},bg=${orange}] #I #[fg=${fg},bg=${bg}] #{?window_name,#{b:window_name},#{b:pane_current_command}} "
 
       # --------=== Modes

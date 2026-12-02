@@ -420,10 +420,10 @@ in
     fi
   '';
 
-  # Flags the current session as needing input, for the Claude Code Notification
-  # hook. herdr: its own notification, which prefix+shift+O then focuses. tmux: an
-  # option the status bar reads, cleared by the pane-focus-in hook. wezterm: a tab
-  # title marker, cleared by wezterm.lua when you switch to that workspace.
+  # Flags the waiting window as needing input, for the Claude Code Notification
+  # hook. herdr: its own notification, which prefix+shift+O then focuses. tmux: a
+  # window option the status bar reads, cleared by the pane-focus-in hook.
+  # wezterm: a tab title marker, cleared by wezterm.lua on a workspace switch.
   #
   # herdr comes first: it runs inside a terminal, so WEZTERM_PANE is set there too.
   claude-attention = final.writeShellScriptBin "claude-attention" ''
@@ -432,15 +432,18 @@ in
       herdr notification show "Claude - Needs Input" --sound request >/dev/null 2>&1
     elif [ -n "''${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
       # Skip the mark when this pane is already on screen in a focused terminal:
-      # no focus event follows, so pane-focus-in would never clear it.
+      # no focus event follows, so pane-focus-in would never clear it. On screen
+      # means the window is current and the pane is not hidden behind a zoom.
       # -t is required; without it tmux resolves the client's pane, not ours.
       onscreen=$(tmux display-message -p -t "$TMUX_PANE" \
-        '#{&&:#{pane_active},#{window_active}}')
+        '#{&&:#{window_active},#{||:#{pane_active},#{==:#{window_zoomed_flag},0}}}')
       flags=$(tmux list-clients -t "$TMUX_PANE" -F '#{client_flags}')
       if [ "$onscreen" = 1 ] && [[ $flags == *focused* ]]; then
         exit 0
       fi
-      tmux set-option -t "$TMUX_PANE" @claude_attention 1
+      # Window scope, not session: switching to a sibling window must not clear
+      # a mark you never looked at.
+      tmux set-option -w -t "$TMUX_PANE" @claude_attention 1
     elif [ -n "''${WEZTERM_PANE:-}" ] && command -v wezterm >/dev/null 2>&1; then
       title=$(wezterm cli list --format json 2>/dev/null |
         ${final.jq}/bin/jq -r --argjson p "$WEZTERM_PANE" \
@@ -452,15 +455,27 @@ in
     fi
   '';
 
-  # Creates a menu for tmux-fzf that exposes Claude Code sessions
+  # Creates a menu for tmux-fzf that exposes Claude Code sessions. A session is
+  # marked when any of its windows is flagged, and picking it lands on that
+  # window rather than wherever the session was left.
   tmux-claude-picker = final.writeShellScriptBin "tmux-claude-picker" ''
     #!/usr/bin/env bash
-    selected=$(tmux list-sessions -F '#{session_name}' | while read s; do
-        val=$(tmux show-option -t "$s" -qv @claude_attention 2>/dev/null)
-        [ "$val" = '1' ] && echo "● $s" || echo "  $s"
-    done | sort -r | fzf --ansi --reverse --no-sort)
+    menu=$(tmux list-windows -a -F '#{session_name}|#{@claude_attention}' | awk -F'|' '
+      { waiting[$1] = waiting[$1] || ($2 == 1); order[++n] = $1 }
+      END {
+        for (i = 1; i <= n; i++)
+          if (!seen[order[i]]++) print (waiting[order[i]] ? "● " : "  ") order[i]
+      }')
 
-    [ -n "$selected" ] && tmux switch-client -t "$(echo "$selected" | sed 's/^[● ]*//')"
+    selected=$(printf '%s\n' "$menu" | sort -r | fzf --ansi --reverse --no-sort)
+    [ -n "$selected" ] || exit 0
+
+    session=$(printf '%s' "$selected" | sed 's/^[● ]*//')
+    tmux switch-client -t "$session" || exit 1
+
+    window=$(tmux list-windows -t "$session" -F '#{window_index}|#{@claude_attention}' |
+      awk -F'|' '$2 == 1 { print $1; exit }')
+    [ -n "$window" ] && tmux select-window -t "$session:$window"
   '';
 
   fonts = final.callPackage ./../pkgs/fonts { };

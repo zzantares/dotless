@@ -28,17 +28,19 @@ let
 
   # This will add tmux claude sessions needing attention to the tmux status bar.
   # Every flagged session, this one included: the pane-focus-in hook clears the
-  # flag once you look at the pane, so what is left is genuinely still waiting.
+  # flag once you look at the window, so what is left is genuinely still waiting.
+  # The flag lives on the window, so roll the windows up to one name per session.
   tmux-claude-status = pkgs.writeShellScriptBin "tmux-claude-status" ''
     #!/usr/bin/env bash
+    declare -A seen
     sessions=""
-    for s in $(tmux list-sessions -F '#{session_name}'); do
-        val=$(tmux show-option -t "$s" -qv @claude_attention 2>/dev/null)
-        if [ "$val" = "1" ]; then
-            sessions="$sessions ● $s"
-        fi
-    done
-    [ -n "$sessions" ] && echo "$sessions" || echo ""
+    while IFS='|' read -r s flag; do
+        [ "$flag" = "1" ] || continue
+        [ -n "''${seen[$s]:-}" ] && continue
+        seen[$s]=1
+        sessions="$sessions ● $s"
+    done < <(tmux list-windows -a -F '#{session_name}|#{@claude_attention}')
+    echo "$sessions"
   '';
 in
 {
@@ -122,10 +124,10 @@ in
         # Creates a menu for tmux-fzf that exposes Claude Code sessions (defined in overlays)
         bind o display-popup -E "${pkgs.tmux-claude-picker}/bin/tmux-claude-picker"
 
-        # Clears a session's Claude mark once you look at the pane. Focus enters it
-        # both when its terminal window gains focus and when you select its window,
-        # so the mark goes away without switching sessions. Needs focus-events on.
-        set-hook -gw pane-focus-in 'set-option -u @claude_attention'
+        # Clears a window's Claude mark once you look at it. Focus enters a pane
+        # both when its terminal window gains focus and when you select its tmux
+        # window, so the mark goes away without switching. Needs focus-events on.
+        set-hook -gw pane-focus-in 'set-option -w -u @claude_attention'
       '')
     ];
   };
