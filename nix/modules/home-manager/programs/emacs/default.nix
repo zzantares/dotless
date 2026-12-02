@@ -14,6 +14,11 @@ let
   # Doom's config.el reads this at init time. Neither systemd nor launchd sources
   # the shell, so home.sessionVariables never reaches the daemon.
   flakeRoot = "${config.home.homeDirectory}/${profile.flakeRoot}";
+
+  # The Doom revision boom will clone, read off the package so this module does
+  # not need `inputs'. Set from the doomemacs flake input in nix/overlays.
+  doomRev = pkgs.boom.doomRev;
+  doomRevShort = builtins.substring 0 9 doomRev;
 in
 
 {
@@ -160,6 +165,22 @@ in
       (pkgs.emacs-client.override { emacs = config.programs.emacs.finalPackage; })
     ]
     ++ lib.optionals isLinux [ pkgs.doom-icon ]
+  );
+
+  # A bumped pin is inert until `boom upgrade' runs, and nothing else would say
+  # it moved. Notice, not action: running the upgrade here would put a network
+  # clone and a full `doom sync' inside every switch, rebuild the checkout
+  # unattended, and restart the daemon out from under a live session.
+  home.activation.doomPinCheck = lib.mkIf enabled (
+    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      doomDir="${config.xdg.configHome}/emacs"
+      if [[ -e "$doomDir/.git" ]]; then
+        have=$(${lib.getExe pkgs.git} -C "$doomDir" rev-parse HEAD 2>/dev/null || true)
+        if [[ -n "$have" && "$have" != "${doomRev}" ]]; then
+          warnEcho "Doom pin is ${doomRevShort}, checkout is ''${have:0:9}. Run 'boom upgrade' to apply."
+        fi
+      fi
+    ''
   );
 
   # Add our own desktop entry in order to use Emacs Doom icon
