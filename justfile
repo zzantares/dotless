@@ -60,48 +60,56 @@ flake-update:
     # Regenerate the lock file and update non-pinned inputs
     nix flake update
 
+# Newest full release tag for a github repo.
+#
+# Not `releases/latest`: that marker is hand-settable and goes stale. The list
+# endpoint is newest-first, so take its first full release; fall back to sorted
+# tags for repos that publish none, which is also where an API error lands.
+_latest repo:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    auth=()
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        auth=("Authorization: Bearer ${GITHUB_TOKEN}")
+    fi
+
+    latest=$(xh -b --ignore-stdin --no-check-status \
+        "https://api.github.com/repos/{{ repo }}/releases?per_page=20" "${auth[@]}" \
+        | jq -r '(if type == "array" then . else [] end)
+                 | [.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
+
+    if [[ -z "$latest" ]]; then
+        latest=$(git ls-remote --refs --tags "https://github.com/{{ repo }}" \
+            | grep -oE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)
+    fi
+
+    echo "$latest"
+
+# Tag-pinned github inputs, as `input<TAB>owner/repo<TAB>ref`. Branch-pinned
+# ones are skipped: `nix flake update` already moves those.
+_pins:
+    @jq -r '\
+        .nodes as $nodes \
+        | .nodes.root.inputs \
+        | to_entries[] \
+        | select(.value | type == "string") \
+        | [.key, $nodes[.value].original] \
+        | select(.[1].type == "github" and (.[1].ref // "" | test("^v?[0-9]"))) \
+        | [.[0], "\(.[1].owner)/\(.[1].repo)", .[1].ref] \
+        | @tsv \
+    ' flake.lock
+
 # Report tag-pinned github inputs that have a newer upstream release.
 outdated:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    api() {
-        if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-            xh -b --ignore-stdin --no-check-status "https://api.github.com/$1" "Authorization: Bearer ${GITHUB_TOKEN}"
-        else
-            xh -b --ignore-stdin --no-check-status "https://api.github.com/$1"
-        fi
-    }
-
-    # Inputs pinned to a version tag. Branch-pinned ones are skipped:
-    # `nix flake update` already moves those.
-    pins=$(jq -r '
-        .nodes as $nodes
-        | .nodes.root.inputs
-        | to_entries[]
-        | select(.value | type == "string")
-        | [.key, $nodes[.value].original]
-        | select(.[1].type == "github" and (.[1].ref // "" | test("^v?[0-9]")))
-        | [.[0], "\(.[1].owner)/\(.[1].repo)", .[1].ref]
-        | @tsv
-    ' flake.lock)
-
     stale=0
     printf "%-14s %-44s %-12s %s\n" INPUT REPO PINNED LATEST
 
     while IFS=$'\t' read -r input repo pinned; do
-        # Not `releases/latest`: that marker is hand-settable and goes stale
-        # (anomalyco/opencode still flags a 1.x release as latest). The list
-        # endpoint is newest-first, so take its first full release.
-        latest=$(api "repos/${repo}/releases?per_page=20" \
-            | jq -r '(if type == "array" then . else [] end)
-                     | [.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
-
-        # Fallback for repos that tag without publishing releases.
-        if [[ -z "$latest" ]]; then
-            latest=$(git ls-remote --refs --tags "https://github.com/${repo}" \
-                | grep -oE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)
-        fi
+        latest=$(just _latest "$repo")
 
         marker=""
         if [[ -n "$latest" && "$latest" != "$pinned" ]]; then
@@ -110,10 +118,53 @@ outdated:
         fi
 
         printf "%-14s %-44s %-12s %s%s\n" "$input" "$repo" "$pinned" "${latest:-unknown}" "$marker"
-    done <<< "$pins"
+    done < <(just _pins)
 
     echo
-    echo "${stale} input(s) behind. Edit the ref in flake.nix, then: nix flake update <input>"
+    echo "${stale} input(s) behind. Bump with: just bump <input>..."
+
+# Repin the named inputs to upstream's newest release, then re-lock.
+bump +inputs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Read the pin from flake.nix, not from `just _pins`: flake.nix is the file
+    # being rewritten, and the two disagree after a hand edit or a failed re-lock.
+    for input in {{ inputs }}; do
+        url_line=$(grep -E "^[[:space:]]*${input}\.url = \"github:[^\"]+\?ref=[^\"]+\";" flake.nix || true)
+        if [[ -z "$url_line" ]]; then
+            echo "ERROR: ${input} has no tag-pinned github url in flake.nix" >&2
+            exit 1
+        fi
+        repo=$(sed -E 's|.*"github:([^?]+)\?ref=.*|\1|' <<< "$url_line")
+        pinned=$(sed -E 's|.*\?ref=([^"]+)".*|\1|' <<< "$url_line")
+
+        latest=$(just _latest "$repo")
+        if [[ -z "$latest" ]]; then
+            echo "ERROR: no release found for ${repo}" >&2
+            exit 1
+        fi
+
+        if [[ "$latest" == "$pinned" ]]; then
+            echo "${input}: already at ${latest}"
+            continue
+        fi
+
+        # The url is a literal, so the tag only moves by rewriting flake.nix.
+        url="${input}.url = \"github:${repo}?ref="
+        sed -i "s|${url}${pinned}\"|${url}${latest}\"|" flake.nix
+
+        echo "${input}: ${pinned} -> ${latest}"
+        nix flake update "$input"
+        bumped=1
+    done
+
+    # A release can break the overrides an input feeds: `--replace-fail` on
+    # upstream source, `.override` arguments.
+    if [[ -n "${bumped:-}" ]]; then
+        echo
+        echo "Run \`just check\` before committing: a new release can break an overlay override."
+    fi
 
 # Route to the correct platform-specific check recipe.
 check:
