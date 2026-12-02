@@ -60,6 +60,61 @@ flake-update:
     # Regenerate the lock file and update non-pinned inputs
     nix flake update
 
+# Report tag-pinned github inputs that have a newer upstream release.
+outdated:
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    api() {
+        if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+            xh -b --ignore-stdin --no-check-status "https://api.github.com/$1" "Authorization: Bearer ${GITHUB_TOKEN}"
+        else
+            xh -b --ignore-stdin --no-check-status "https://api.github.com/$1"
+        fi
+    }
+
+    # Inputs pinned to a version tag. Branch-pinned ones are skipped:
+    # `nix flake update` already moves those.
+    pins=$(jq -r '
+        .nodes as $nodes
+        | .nodes.root.inputs
+        | to_entries[]
+        | select(.value | type == "string")
+        | [.key, $nodes[.value].original]
+        | select(.[1].type == "github" and (.[1].ref // "" | test("^v?[0-9]")))
+        | [.[0], "\(.[1].owner)/\(.[1].repo)", .[1].ref]
+        | @tsv
+    ' flake.lock)
+
+    stale=0
+    printf "%-14s %-44s %-12s %s\n" INPUT REPO PINNED LATEST
+
+    while IFS=$'\t' read -r input repo pinned; do
+        # Not `releases/latest`: that marker is hand-settable and goes stale
+        # (anomalyco/opencode still flags a 1.x release as latest). The list
+        # endpoint is newest-first, so take its first full release.
+        latest=$(api "repos/${repo}/releases?per_page=20" \
+            | jq -r '(if type == "array" then . else [] end)
+                     | [.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
+
+        # Fallback for repos that tag without publishing releases.
+        if [[ -z "$latest" ]]; then
+            latest=$(git ls-remote --refs --tags "https://github.com/${repo}" \
+                | grep -oE 'v?[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1)
+        fi
+
+        marker=""
+        if [[ -n "$latest" && "$latest" != "$pinned" ]]; then
+            marker="  <- newer"
+            stale=$((stale + 1))
+        fi
+
+        printf "%-14s %-44s %-12s %s%s\n" "$input" "$repo" "$pinned" "${latest:-unknown}" "$marker"
+    done <<< "$pins"
+
+    echo
+    echo "${stale} input(s) behind. Edit the ref in flake.nix, then: nix flake update <input>"
+
 # Route to the correct platform-specific check recipe.
 check:
     nix flake check --all-systems
