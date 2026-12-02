@@ -98,13 +98,19 @@ continuously. `nitpick-tree-follow` stops the diff following the point at all,
 
 Keys in the pane: `RET` hands the point to the diff, where magit's own keys
 read it and `nitpick-comment` comments on it. `o` opens the real file, where
-diff-hl has already painted the same revision's changes; a prefix argument
-keeps the focus in the pane.
+diff-hl has already painted the same revision's changes.
 
 `j` in that diff steps back to the pane, the way `l` stepped into it, so the
 two are walked with one pair of keys - the pane and the diff beside it are
 what diffnav calls its panels, and they switch the same way there. `C-w` does
 it too, from either side.
+
+Opening a file ends the review: the pane and the diff leave the frame to the
+file, which is an ordinary buffer with ordinary keys - `q` there is whatever
+`q` is everywhere else. `nitpick-tree` puts the review back as it was, on the
+line the point was on and with the same diff beside it, so reading, fixing
+and reading on is one key each way. `q`, from either the pane or its diff, is
+what closes a review for good.
 
 Opening takes the frame and `q` gives it back, the way magit's status buffer
 does - the pane and its diff want the frame to themselves. `nitpick-tree-full-frame`

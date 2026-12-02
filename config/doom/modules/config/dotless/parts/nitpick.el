@@ -47,4 +47,5 @@
     ;; the mode map needs an auxiliary one for evil to read first.
     (after! evil
       (evil-define-key '(normal motion) nitpick-tree-diff-mode-map
-        (kbd "j") #'nitpick-tree-back))))
+        (kbd "j") #'nitpick-tree-back
+        (kbd "q") #'nitpick-tree-close))))

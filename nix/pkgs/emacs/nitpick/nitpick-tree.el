@@ -12,10 +12,12 @@
 ;; revision under review, nested by directory with each file's status and line
 ;; counts, and the diff beside it - narrowed to what the line at point covers, a
 ;; file's own diff or a directory's whole subtree, the way diffnav draws them.
-;; So a review reads by walking the pane; `N' gives the whole range back.  `o'
-;; opens the real file, where diff-hl has already painted what the revision
-;; changed, and RET steps into the diff, where magit's own keys and
-;; `nitpick-comment' work.
+;; So a review reads by walking the pane; `N' gives the whole range back.  RET
+;; steps into the diff, where magit's own keys and `nitpick-comment' work, and
+;; `j' steps back to the pane.  `o' opens the real file - where diff-hl has
+;; already painted what the revision changed - and that is the end of the
+;; review: the pane and the diff leave the frame to the file, and `nitpick-tree'
+;; puts them back as they were.  `q' closes one for good.
 ;;
 ;; One command, `nitpick-tree', which also refreshes the pane it opened.  The
 ;; revision is the one `nitpick-diff-hl-set-base' last picked for this worktree,
@@ -632,6 +634,7 @@ pane's half of the rule `nitpick-visit' follows in a diff."
               (forward-line (1- line)))))
         (when note
           (message "%s: %s" file note))
+        (nitpick-tree--suspend)
         buffer))))
 
 (defun nitpick-tree--goto-file (file)
@@ -706,6 +709,9 @@ The version the line belongs to: the worktree for a file this review changed
 or added, the base for one it deleted - the pane's own half of the rule
 `nitpick-visit' follows in the diff.  `nitpick-tree-visit-other' is the other
 side.
+
+The review is over once a file is open: the pane and the diff leave the
+frame to it, and `nitpick-tree' brings them back where they were.
 
 With a prefix ARG, pick the version by name.  On a directory ARG is
 treemacs', which has nothing to open."
@@ -913,7 +919,8 @@ for `nitpick-visit-other' to mean."
   (let ((file nitpick-tree--untracked-file))
     (unless file
       (user-error "Not showing an untracked file"))
-    (pop-to-buffer-same-window (find-file-noselect file))))
+    (pop-to-buffer-same-window (find-file-noselect file))
+    (nitpick-tree--suspend)))
 
 (defvar nitpick-tree-untracked-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1115,8 +1122,12 @@ other buffer."
 (defvar nitpick-tree-diff-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map "j" #'nitpick-tree-back)
+    ;; `q' is the review's own: the diff is half of it, so closing from either
+    ;; half closes the same thing.  Magit would bury the diff and leave the
+    ;; pane driving a window that no longer holds one.
+    (define-key map "q" #'nitpick-tree-close)
     map)
-  "Keymap of the diff the pane drives, for the step back to the pane.")
+  "Keymap of the diff the pane drives, for the keys the review owns.")
 
 (define-minor-mode nitpick-tree-diff-mode
   "Minor mode of the diff the pane drives, for the keys that walk back to it.
@@ -1130,6 +1141,54 @@ every plain letter itself."
   :lighter nil
   :keymap nitpick-tree-diff-mode-map
   :group 'nitpick)
+
+(defun nitpick-tree--suspended-args ()
+  "Return the `nitpick-tree' arguments of the review left off screen, or nil.
+A pane alive with no window is one `o' left for a file: what it holds is the
+review to put back - the same root, revision and patch it was read with,
+rather than a git review re-derived from whatever buffer the point wandered
+into."
+  (let ((buffer (get-buffer nitpick-tree-buffer-name)))
+    (and buffer
+         (not (nitpick-tree--window))
+         (list (buffer-local-value 'nitpick-tree--root buffer)
+               (buffer-local-value 'nitpick-tree--revision buffer)
+               (buffer-local-value 'nitpick-tree--patch buffer)))))
+
+(defun nitpick-tree--suspend ()
+  "Take the review off screen, keeping everything it holds.
+Where opening a file ends: the file is what the frame is for from here, so
+the pane and its diff leave it rather than framing a review that is over.
+Nothing is closed - `nitpick-tree' puts the pane back on the line the point
+was on, with the diff beside it - and the painting stays on, since the file
+this ends on is one the review changed.
+
+`q' from the pane or its diff is what closes a review for good."
+  (let* ((pane (get-buffer nitpick-tree-buffer-name))
+         (windows (append (and pane (get-buffer-window-list pane nil nil))
+                          (and (buffer-live-p nitpick-tree--diff-buffer)
+                               (get-buffer-window-list
+                                nitpick-tree--diff-buffer nil nil)))))
+    (dolist (window windows)
+      ;; Never the window the file just landed in, and never the last one:
+      ;; deleting either is how a "jump out" would end up with nothing on
+      ;; screen at all.
+      (when (and (window-live-p window)
+                 (not (eq window (selected-window)))
+                 (not (one-window-p)))
+        (delete-window window)))))
+
+(defun nitpick-tree--visit-leaves (fn &rest args)
+  "Call FN with ARGS, and leave the review if it was the pane's diff asking.
+`:around' the diff's own visit command, which knows nothing of the pane:
+`RET' there opens a file, and a file is where the review ends - the same
+thing `o' in the pane does.  Any other diff in Emacs is untouched."
+  (let ((leave (and nitpick-tree-diff-mode (nitpick-tree--window))))
+    (prog1 (apply fn args)
+      (when leave
+        (nitpick-tree--suspend)))))
+
+(advice-add 'nitpick--visit-side :around #'nitpick-tree--visit-leaves)
 
 (defun nitpick-tree--claim (buffer)
   "Turn `nitpick-tree-diff-mode' on in BUFFER, and return BUFFER.
@@ -1288,9 +1347,11 @@ to the subtree of the directory at point, so the review reads by walking the
 pane; `N' gives the whole range back.
 
 RET hands the point to the diff, where magit's keys read it and
-`nitpick-comment' comments on it.  `o' opens the real file, where diff-hl is
-painting the same revision's changes.  `d' reveals a diff that `f' stopped
-following, and `q' closes the pane and gives the frame back.
+`nitpick-comment' comments on it, and `j' hands it back.  `o' opens the real
+file, where diff-hl is painting the same revision's changes - and the review
+ends there: the pane and the diff leave the frame to the file.  `d' reveals a
+diff that `f' stopped following, and `q' closes the review and gives the frame
+back.
 
 REVISION defaults to the one this worktree last picked - through
 `nitpick-diff-hl-set-base', or the PR a worktree was checked out for - and
@@ -1309,17 +1370,22 @@ pull request with, and what `nitpick-tree-range' opens two revisions with -
 and replaces REVISION as the source of both the file list and the diff.
 
 Called with the pane already open it closes it again, undoing the painting it
-turned on.  A prefix argument always opens, so it is also how an open pane is
-pointed somewhere new.  `r' in the pane re-reads the diff, as does
-committing, staging or unstaging."
+turned on.  Called with one a file was opened from, it puts that same review
+back - same tree, same line, same diff beside it.  A prefix argument always
+opens a new one, so it is also how an open pane is pointed somewhere new.
+`r' in the pane re-reads the diff, as does committing, staging or
+unstaging."
   (interactive
-   ;; Closing works nothing out: there is no revision to suggest and nothing
-   ;; to ask the forge for.  A prefix argument always means open.
-   (if (and (null current-prefix-arg) (nitpick-tree--window))
-       (list nil nil)
-     ;; The pane's own root first: `default-directory' in a treemacs buffer is
-     ;; whatever it was created with, so asking git there answers for the wrong
-     ;; project, or for none.
+   (cond
+    ;; Closing works nothing out: there is no revision to suggest and nothing
+    ;; to ask the forge for.  A prefix argument always means open.
+    ((and (null current-prefix-arg) (nitpick-tree--window))
+     (list nil nil))
+    ((and (null current-prefix-arg) (nitpick-tree--suspended-args)))
+    ;; The pane's own root first: `default-directory' in a treemacs buffer is
+    ;; whatever it was created with, so asking git there answers for the wrong
+    ;; project, or for none.
+    (t
      (let ((root (or nitpick-tree--root
                      (magit-toplevel)
                      (user-error "Not inside a git repository"))))
@@ -1328,7 +1394,7 @@ committing, staging or unstaging."
                    (suggested (nitpick-diff-hl--suggested-base root)))
                (if (or current-prefix-arg (not suggested))
                    (magit-read-branch-or-commit "Tree of changes vs" suggested)
-                 suggested))))))
+                 suggested)))))))
   (if (and (null root) (null revision) (null patch))
       (nitpick-tree-close)
     (nitpick-tree--open root revision patch)))

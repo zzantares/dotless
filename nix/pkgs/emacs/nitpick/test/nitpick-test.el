@@ -1331,6 +1331,97 @@ stub can answer the three calls a tree needs."
   "A diff that was killed is not a reason for the pane to fail."
   (should-not (nitpick-tree--claim nil)))
 
+;;;; Changed-file tree: leaving the review for a file
+
+(ert-deftest nitpick-test-tree-diff-map-closes-on-q ()
+  "`q' is the review's own key in both of its halves."
+  (should (eq (lookup-key nitpick-tree-diff-mode-map "q") #'nitpick-tree-close)))
+
+(ert-deftest nitpick-test-tree-suspend-takes-the-pane-off-screen ()
+  "The window goes, the buffer stays: the review is resumed, not closed."
+  (nitpick-test--with-windows (pane file)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (pane-window (selected-window))
+          (file-window (split-window)))
+      (set-window-buffer pane-window pane)
+      (set-window-buffer file-window file)
+      (select-window file-window)
+      (nitpick-tree--suspend)
+      (should-not (nitpick-tree--window))
+      (should (buffer-live-p pane))
+      (should (eq (selected-window) file-window)))))
+
+(ert-deftest nitpick-test-tree-suspend-takes-the-diff-off-screen-too ()
+  "Both halves leave the frame to the file, not just the pane."
+  (nitpick-test--with-windows (diff file)
+    (let ((nitpick-tree--diff-buffer diff)
+          (diff-window (selected-window))
+          (file-window (split-window)))
+      (set-window-buffer diff-window diff)
+      (set-window-buffer file-window file)
+      (select-window file-window)
+      (nitpick-tree--suspend)
+      (should-not (get-buffer-window diff))
+      (should (buffer-live-p diff)))))
+
+(ert-deftest nitpick-test-tree-suspend-keeps-the-last-window ()
+  "A file opened into the pane's own window leaves nothing to delete."
+  (nitpick-test--with-windows (pane)
+    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+      (set-window-buffer (selected-window) pane)
+      (nitpick-tree--suspend)
+      (should (window-live-p (selected-window))))))
+
+(ert-deftest nitpick-test-tree-visit-from-the-pane-diff-leaves-the-review ()
+  "`RET' in the diff opens a file, and a file is where the review ends."
+  (nitpick-test--with-windows (pane file)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (pane-window (selected-window))
+          (file-window (split-window)))
+      (set-window-buffer pane-window pane)
+      (set-window-buffer file-window file)
+      (select-window file-window)
+      (with-current-buffer file
+        (nitpick-tree-diff-mode 1)
+        (should (eq (nitpick-tree--visit-leaves (lambda () 'visited)) 'visited)))
+      (should-not (nitpick-tree--window)))))
+
+(ert-deftest nitpick-test-tree-visit-from-another-diff-leaves-it-alone ()
+  "Any other diff in Emacs knows nothing of the pane and must not close it."
+  (nitpick-test--with-windows (pane file)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (pane-window (selected-window))
+          (file-window (split-window)))
+      (set-window-buffer pane-window pane)
+      (set-window-buffer file-window file)
+      (select-window file-window)
+      (with-current-buffer file
+        (nitpick-tree--visit-leaves #'ignore))
+      (should (nitpick-tree--window)))))
+
+(ert-deftest nitpick-test-tree-resumes-the-review-it-was-read-with ()
+  "Root, revision and patch come off the pane, not off the current buffer."
+  (nitpick-test--with-windows (pane)
+    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+      (with-current-buffer pane
+        (setq-local nitpick-tree--root "/tmp/wt"
+                    nitpick-tree--revision "origin/master"
+                    nitpick-tree--patch '(:label "PR 1")))
+      (should (equal (nitpick-tree--suspended-args)
+                     '("/tmp/wt" "origin/master" (:label "PR 1")))))))
+
+(ert-deftest nitpick-test-tree-resumes-nothing-while-the-pane-is-up ()
+  "On screen the command is a toggle, so there is nothing to put back."
+  (nitpick-test--with-windows (pane)
+    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+      (set-window-buffer (selected-window) pane)
+      (should-not (nitpick-tree--suspended-args)))))
+
+(ert-deftest nitpick-test-tree-resumes-nothing-without-a-pane ()
+  "No review was left anywhere, so the command reads the current repository."
+  (let ((nitpick-tree-buffer-name " *nitpick-test-absent*"))
+    (should-not (nitpick-tree--suspended-args))))
+
 ;;;; diff-hl: inferring the base from the commit graph
 
 (ert-deftest nitpick-test-nearest-branch-takes-the-closest-merge-base ()
