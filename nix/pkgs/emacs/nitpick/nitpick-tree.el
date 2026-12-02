@@ -54,6 +54,7 @@
 (declare-function magit-git-insert "magit-git" (&rest args))
 (declare-function magit-read-branch-or-commit "magit-git" (prompt &optional secondary-default exclude))
 (declare-function magit-find-file-noselect "magit-files" (rev file &optional no-restore-position volatile))
+(declare-function evil-backward-char "evil-commands" (&optional count crosslines noerror))
 (declare-function treemacs-node-at-point "treemacs-core-utils" ())
 (declare-function treemacs-expand-extension-node "treemacs-treelib" (&optional arg))
 (declare-function treemacs-icon-for-file "treemacs-icons" (file))
@@ -794,12 +795,13 @@ the point stays in the pane."
          (buffer (magit-diff-range base (car (magit-diff-arguments)) nil)))
     (unless (bufferp buffer)
       (error "Magit returned no diff buffer for %s" base))
-    (setq nitpick-tree--diff-buffer buffer)))
+    (setq nitpick-tree--diff-buffer (nitpick-tree--claim buffer))))
 
 (defun nitpick-tree--patch-diff (patch)
   "Return the diff buffer PATCH is washed into, remembered as the pane's.
 Built, not displayed: where the diff goes is the pane's business."
-  (setq nitpick-tree--diff-buffer (funcall (plist-get patch :diff))))
+  (setq nitpick-tree--diff-buffer
+        (nitpick-tree--claim (funcall (plist-get patch :diff)))))
 
 (defun nitpick-tree--range-diff (root range)
   "Read ROOT's diff for RANGE into a magit buffer, and return it.
@@ -944,7 +946,7 @@ but a file a review forgot to add is the one most worth reading."
                     header-line-format (concat " " file "  untracked"))
         (setq buffer-read-only t)
         (goto-char (point-min))))
-    buffer))
+    (nitpick-tree--claim buffer)))
 
 (defun nitpick-tree--reveal-untracked (node root select)
   "Show NODE's untracked file on screen, selecting it when SELECT.
@@ -1093,6 +1095,48 @@ letter to `undefined'."
   :lighter nil
   :keymap nitpick-tree-mode-map
   :group 'nitpick)
+
+(defun nitpick-tree-back ()
+  "Select the pane again, from the diff it handed the point to.
+The step back out of `l', which stepped in: in the pane's diff `j' is the
+pane, the way it is in diffnav, so a review walks between the two with one
+pair of keys.  `C-w' does it too, and does it from anywhere.
+
+With no pane on screen the point moves left, which is what `j' is in every
+other buffer."
+  (interactive)
+  (let ((window (nitpick-tree--window)))
+    (if window
+        (select-window window)
+      (call-interactively (if (fboundp 'evil-backward-char)
+                              #'evil-backward-char
+                            #'backward-char)))))
+
+(defvar nitpick-tree-diff-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "j" #'nitpick-tree-back)
+    map)
+  "Keymap of the diff the pane drives, for the step back to the pane.")
+
+(define-minor-mode nitpick-tree-diff-mode
+  "Minor mode of the diff the pane drives, for the keys that walk back to it.
+Turned on by the pane on every buffer it shows - the range's magit diff, a
+patch's, an untracked file's - and on none that it merely opens, so `j' in a
+file visited with `o' is the motion it is everywhere.
+
+Under evil the map is shadowed until `evil-define-key' hangs an auxiliary
+map on this mode, the way `nitpick-tree-mode' needs one: magit's state binds
+every plain letter itself."
+  :lighter nil
+  :keymap nitpick-tree-diff-mode-map
+  :group 'nitpick)
+
+(defun nitpick-tree--claim (buffer)
+  "Turn `nitpick-tree-diff-mode' on in BUFFER, and return BUFFER.
+Every diff the pane reads goes through here, and nothing else does."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer (nitpick-tree-diff-mode 1)))
+  buffer)
 
 ;;;; treemacs node types
 ;;

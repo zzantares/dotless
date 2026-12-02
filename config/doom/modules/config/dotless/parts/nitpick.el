@@ -41,4 +41,10 @@
         (kbd "f") #'nitpick-tree-toggle-follow
         (kbd "N") #'nitpick-tree-toggle-narrow
         (kbd "r") #'nitpick-tree-refresh
-        (kbd "q") #'nitpick-tree-close))))
+        (kbd "q") #'nitpick-tree-close))
+    ;; The other half of that pair: `l' in the pane steps into the diff, `j'
+    ;; in the diff steps back. Magit's own evil state binds `j' itself, so
+    ;; the mode map needs an auxiliary one for evil to read first.
+    (after! evil
+      (evil-define-key '(normal motion) nitpick-tree-diff-mode-map
+        (kbd "j") #'nitpick-tree-back))))

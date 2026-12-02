@@ -101,6 +101,11 @@ read it and `nitpick-comment` comments on it. `o` opens the real file, where
 diff-hl has already painted the same revision's changes; a prefix argument
 keeps the focus in the pane.
 
+`j` in that diff steps back to the pane, the way `l` stepped into it, so the
+two are walked with one pair of keys - the pane and the diff beside it are
+what diffnav calls its panels, and they switch the same way there. `C-w` does
+it too, from either side.
+
 Opening takes the frame and `q` gives it back, the way magit's status buffer
 does - the pane and its diff want the frame to themselves. `nitpick-tree-full-frame`
 turns that off.

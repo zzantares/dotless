@@ -43,30 +43,35 @@
   (map! :leader :prefix "w" :desc "Maximize window horizontally" :nv "S" #'doom/window-maximize-horizontally)
   (map! :leader :prefix "w" :desc "Maximize window vertically" :nv "V" #'doom/window-maximize-vertically)
   (map! :leader :prefix "o" :desc "Open psql client repl" :nv "P" #'sql-postgres)
-  (map! :prefix "C-w" :nv "O" #'delete-other-windows)
-  (map! :prefix "C-w" :nv "o" #'doom/window-maximize-buffer)
-  (map! :prefix "C-w" :nv "u" #'winner-undo)
-  (map! :prefix "C-w" :nv "e" #'doom/window-enlargen)
-  (map! :prefix "C-w" :nv "s" #'+evil/window-split-and-follow)
-  (map! :prefix "C-w" :nv "v" #'+evil/window-vsplit-and-follow)
-  (map! :prefix "C-w" :nv "S" #'doom/window-maximize-horizontally)
-  (map! :prefix "C-w" :nv "V" #'doom/window-maximize-vertically)
-  (map! :prefix "C-w" :nv "h" #'evil-window-up)
-  (map! :prefix "C-w" :nv "k" #'evil-window-down)
-  (map! :prefix "C-w" :nv "j" #'evil-window-left)
-  (map! :prefix "C-w" :nv "l" #'evil-window-right)
-  (map! :prefix "C-w" :nv "H" #'+evil/window-move-up)
-  (map! :prefix "C-w" :nv "K" #'+evil/window-move-down)
-  (map! :prefix "C-w" :nv "J" #'+evil/window-move-left)
-  (map! :prefix "C-w" :nv "L" #'+evil/window-move-right)
-  (map! :prefix "C-w" :nv "C-h" #'evil-window-up)
-  (map! :prefix "C-w" :nv "C-k" #'evil-window-down)
-  (map! :prefix "C-w" :nv "C-j" #'evil-window-left)
-  (map! :prefix "C-w" :nv "C-l" #'evil-window-right)
-  (map! :prefix "C-w" :nv "C-S-h" #'evil-window-move-very-top)
-  (map! :prefix "C-w" :nv "C-S-k" #'evil-window-move-very-bottom)
-  (map! :prefix "C-w" :nv "C-S-j" #'evil-window-move-far-left)
-  (map! :prefix "C-w" :nv "C-S-l" #'evil-window-move-far-right)
+  ;; In `evil-window-map', not under a `C-w' prefix in normal state: treemacs
+  ;; and magit run in states that enable motion only, where a normal-state
+  ;; binding never fires and `C-w j' falls back to vanilla evil - down, not
+  ;; left. `C-w' is the one window prefix every state reaches this map by.
+  (map! :map evil-window-map
+        "O" #'delete-other-windows
+        "o" #'doom/window-maximize-buffer
+        "u" #'winner-undo
+        "e" #'doom/window-enlargen
+        "s" #'+evil/window-split-and-follow
+        "v" #'+evil/window-vsplit-and-follow
+        "S" #'doom/window-maximize-horizontally
+        "V" #'doom/window-maximize-vertically
+        "h" #'evil-window-up
+        "k" #'evil-window-down
+        "j" #'evil-window-left
+        "l" #'evil-window-right
+        "H" #'+evil/window-move-up
+        "K" #'+evil/window-move-down
+        "J" #'+evil/window-move-left
+        "L" #'+evil/window-move-right
+        "C-h" #'evil-window-up
+        "C-k" #'evil-window-down
+        "C-j" #'evil-window-left
+        "C-l" #'evil-window-right
+        "C-S-h" #'evil-window-move-very-top
+        "C-S-k" #'evil-window-move-very-bottom
+        "C-S-j" #'evil-window-move-far-left
+        "C-S-l" #'evil-window-move-far-right)
   (map! :prefix "C-t" :desc "New workspace" :nv "c" #'+workspace/new)
   (map! :prefix "C-t" :desc "Delete workspace" :nv "x" #'+workspace/kill)
   (map! :prefix "C-t" :desc "Next workspace" :nv "n" #'+workspace/switch-right)

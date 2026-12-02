@@ -1294,6 +1294,43 @@ stub can answer the three calls a tree needs."
   (nitpick-test--with-windows (file)
     (should-not (nitpick-tree--visit-window file))))
 
+;;;; Changed-file tree: stepping back to the pane
+
+(ert-deftest nitpick-test-tree-diff-map-steps-back-on-j ()
+  "`j' in the diff is the pane, the way `l' in the pane is the diff."
+  (should (eq (lookup-key nitpick-tree-diff-mode-map "j") #'nitpick-tree-back)))
+
+(ert-deftest nitpick-test-tree-back-selects-the-pane ()
+  "From the diff beside it, with both on screen."
+  (nitpick-test--with-windows (pane diff)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (pane-window (selected-window))
+          (diff-window (split-window)))
+      (set-window-buffer pane-window pane)
+      (set-window-buffer diff-window diff)
+      (select-window diff-window)
+      (nitpick-tree-back)
+      (should (eq (selected-window) pane-window)))))
+
+(ert-deftest nitpick-test-tree-back-without-a-pane-moves-left ()
+  "No pane to step back to, so `j' is the motion it is everywhere else."
+  (nitpick-test--with-windows (pane)
+    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+      (with-temp-buffer
+        (insert "ab")
+        (nitpick-tree-back)
+        (should (= (point) 2))))))
+
+(ert-deftest nitpick-test-tree-claim-turns-the-mode-on ()
+  "Every diff the pane reads gets the key, and gets it once."
+  (nitpick-test--with-windows (diff)
+    (should (eq (nitpick-tree--claim diff) diff))
+    (should (buffer-local-value 'nitpick-tree-diff-mode diff))))
+
+(ert-deftest nitpick-test-tree-claim-tolerates-a-dead-buffer ()
+  "A diff that was killed is not a reason for the pane to fail."
+  (should-not (nitpick-tree--claim nil)))
+
 ;;;; diff-hl: inferring the base from the commit graph
 
 (ert-deftest nitpick-test-nearest-branch-takes-the-closest-merge-base ()

@@ -161,6 +161,22 @@ in
           --replace-fail 'key.WithHelp("enter", "toggle"),' 'key.WithHelp("enter", "expand / diff pane"),' \
           --replace-fail 'key.WithHelp("tab", "switch panel"),' 'key.WithHelp("tab", "fold dir / switch panel"),'
 
+        # `ctrl+w' is the window prefix evil gives Emacs, and the pane keys
+        # above are the only way diffnav moves focus. Both, now: `C-w w'
+        # toggles, `C-w j' is the tree, `C-w l' or `C-w enter' the diff.
+        substituteInPlace pkg/ui/keys.go \
+          --replace-fail '
+        	SwitchPanel           key.Binding' '
+        	SwitchPanel           key.Binding
+        	WindowPrefix          key.Binding' \
+          --replace-fail '
+        	SwitchPanel: key.NewBinding(' '
+        	WindowPrefix: key.NewBinding(
+        		key.WithKeys("ctrl+w"),
+        		key.WithHelp("ctrl+w", "pick pane: w/j/l"),
+        	),
+        	SwitchPanel: key.NewBinding('
+
         # Upstream leaves the three tree-navigation keys out of KeyGroups, so
         # they never reach the help panel. List them, now that they move focus.
         substituteInPlace pkg/ui/keys.go \
@@ -169,6 +185,7 @@ in
         		keys.SwitchPanel,' '
         	return [][]key.Binding{{
         		keys.SwitchPanel,
+        		keys.WindowPrefix,
         		keys.ExpandNode,
         		keys.CollapseNode,
         		keys.ToggleNode,'
@@ -225,6 +242,39 @@ in
         	m.t.ToggleCurrentNode()
         	return true
         }'
+
+        # The prefix is a mode of its own: the key after `ctrl+w' names a
+        # pane rather than a command, and anything else cancels it.
+        substituteInPlace pkg/ui/tui.go \
+          --replace-fail '
+        	activePanel       Panel' '
+        	activePanel       Panel
+        	windowPending     bool' \
+          --replace-fail '
+        		switch {
+        		case key.Matches(msg, keys.OpenThemePicker):' '
+        		switch {
+        		case m.windowPending:
+        			m.windowPending = false
+        			if m.isShowingFileTree {
+        				switch msg.String() {
+        				case "l", "enter":
+        					m.activePanel = DiffViewerPanel
+        				case "j":
+        					m.activePanel = FileTreePanel
+        				case "w", "ctrl+w":
+        					if m.activePanel == FileTreePanel {
+        						m.activePanel = DiffViewerPanel
+        					} else {
+        						m.activePanel = FileTreePanel
+        					}
+        				}
+        			}
+        			return m, tea.Batch(cmds...)
+        		case !m.helpOpen && !m.messageOpen && key.Matches(msg, keys.WindowPrefix):
+        			m.windowPending = true
+        			return m, tea.Batch(cmds...)
+        		case key.Matches(msg, keys.OpenThemePicker):'
 
         # `l`, enter and `o` step inward - expand a closed dir, else move to
         # the diff pane; `j` steps back out of the diff pane to the tree. The
