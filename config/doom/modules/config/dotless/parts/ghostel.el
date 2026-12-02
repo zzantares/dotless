@@ -46,6 +46,16 @@
 ;; Marks a terminal buffer, claude-code-ide's included. `setq-hook!' and not
 ;; `setopt': the latter writes the global default, so the old vterm version of
 ;; this painted every buffer's cursor the moment one terminal opened.
+;; Functions, not colour names: evil calls them on every cursor refresh, so
+;; they follow the theme. Hardcoded cornsilk was invisible on a light one.
+(defun dotless/ghostel-normal-cursor-fn ()
+  "Colour the cursor for `evil-normal-state' in a terminal buffer."
+  (evil-set-cursor-color (face-foreground 'warning nil t)))
+
+(defun dotless/ghostel-insert-cursor-fn ()
+  "Colour the cursor for `evil-insert-state' in a terminal buffer."
+  (evil-set-cursor-color (face-foreground 'error nil t)))
+
 (setq-hook! 'ghostel-mode-hook
-  evil-normal-state-cursor '(box "cornsilk")
-  evil-insert-state-cursor '(box "DarkGoldenrod"))
+  evil-normal-state-cursor '(box dotless/ghostel-normal-cursor-fn)
+  evil-insert-state-cursor '(box dotless/ghostel-insert-cursor-fn))
