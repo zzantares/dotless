@@ -230,7 +230,7 @@ local mode_indicators = {
 wezterm.on("update-status", function(window, pane)
     local ws = window:active_workspace()
     record_ws(ws, pane_cwd(pane))
-    -- Drop the "\u{25cf} " marker `claude-attention` puts on a tab once you are
+    -- Drop the "\u{25cf} " marker `agent-attention` puts on a tab once you are
     -- looking at it (mirrors tmux's client-session-changed hook).
     local ok, tab = pcall(function()
         return window:active_tab()

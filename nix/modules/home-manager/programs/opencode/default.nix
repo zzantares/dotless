@@ -39,11 +39,15 @@ in
       # discoverability; ctrl+alt+k toggles the panel.
       plugin_enabled."which-key" = true;
 
-      # OSC desktop notification + sound when a run needs input or finishes.
+      # The in-TUI attention indicator stays, but its own notification and
+      # sound do not: they fire on both moments with no way to tell them apart,
+      # and the attention plugin below already notifies through `agent-notify`,
+      # the same notifier Claude Code and codex use. Leaving both on doubles
+      # every popup.
       attention = {
         enabled = true;
-        notifications = true;
-        sound = true;
+        notifications = false;
+        sound = false;
       };
 
       keybinds = {
@@ -87,6 +91,11 @@ in
       autoupdate = false;
       instructions = [ "CLAUDE.md" ]; # Compatibility with claude-code
       model = "anthropic/claude-opus-4-5";
+
+      # opencode has no shell hook, so the attention mark rides on a plugin.
+      # `permission.asked` marks the window, `session.idle` only notifies -
+      # the same split Claude Code's Notification and Stop hooks use.
+      plugin = [ "${pkgs.opencode-attention-plugin}/attention.ts" ];
       # github-agent = {
       #   description = "Handles github.com tasks";
       #   mode = "subagent";

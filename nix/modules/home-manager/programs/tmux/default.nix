@@ -12,7 +12,7 @@ let
   themeConf =
     mode:
     pkgs.writeText "tmux-theme-${mode}.conf" (
-      theme.styles theme.palettes.${mode} "${tmux-claude-status}/bin/tmux-claude-status"
+      theme.styles theme.palettes.${mode} "${tmux-agent-status}/bin/tmux-agent-status"
     );
 
   activeTheme = "${config.xdg.configHome}/tmux/theme-active.conf";
@@ -26,20 +26,29 @@ let
     src = inputs.t;
   };
 
-  # This will add tmux claude sessions needing attention to the tmux status bar.
-  # Every flagged session, this one included: the pane-focus-in hook clears the
-  # flag once you look at the window, so what is left is genuinely still waiting.
-  # The flag lives on the window, so roll the windows up to one name per session.
-  tmux-claude-status = pkgs.writeShellScriptBin "tmux-claude-status" ''
+  # This will add tmux sessions with an agent needing attention to the status
+  # bar. Every waiting session, this one included: the pane-focus-in hook clears
+  # the flag once you look at the window, so what is left is genuinely still
+  # waiting. The flag lives on the window, so roll the windows up to one entry
+  # per session, with a count when more than one window of it is waiting.
+  tmux-agent-status = pkgs.writeShellScriptBin "tmux-agent-status" ''
     #!/usr/bin/env bash
-    declare -A seen
-    sessions=""
+    declare -A waiting
+    order=()
     while IFS='|' read -r s flag; do
         [ "$flag" = "1" ] || continue
-        [ -n "''${seen[$s]:-}" ] && continue
-        seen[$s]=1
-        sessions="$sessions ● $s"
-    done < <(tmux list-windows -a -F '#{session_name}|#{@claude_attention}')
+        [ -n "''${waiting[$s]:-}" ] || order+=("$s")
+        waiting[$s]=$((''${waiting[$s]:-0} + 1))
+    done < <(tmux list-windows -a -F '#{session_name}|#{@agent_attention}')
+
+    sessions=""
+    for s in ''${order[@]+"''${order[@]}"}; do
+        if [ "''${waiting[$s]}" -gt 1 ]; then
+            sessions="$sessions ● $s×''${waiting[$s]}"
+        else
+            sessions="$sessions ● $s"
+        fi
+    done
     echo "$sessions"
   '';
 in
@@ -121,13 +130,13 @@ in
         set -g prefix2 C-t
         bind C-t send-prefix -2
 
-        # Creates a menu for tmux-fzf that exposes Claude Code sessions (defined in overlays)
-        bind o display-popup -E "${pkgs.tmux-claude-picker}/bin/tmux-claude-picker"
+        # Creates a menu for tmux-fzf that exposes agent sessions (defined in overlays)
+        bind o display-popup -E "${pkgs.tmux-agent-picker}/bin/tmux-agent-picker"
 
-        # Clears a window's Claude mark once you look at it. Focus enters a pane
+        # Clears a window's agent mark once you look at it. Focus enters a pane
         # both when its terminal window gains focus and when you select its tmux
         # window, so the mark goes away without switching. Needs focus-events on.
-        set-hook -gw pane-focus-in 'set-option -w -u @claude_attention'
+        set-hook -gw pane-focus-in 'set-option -w -u @agent_attention'
       '')
     ];
   };

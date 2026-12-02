@@ -103,7 +103,7 @@ in
                 hooks = [
                   {
                     type = "command";
-                    command = "~/.local/bin/claude-notify complete 'Claude - Task Completed'";
+                    command = "${pkgs.agent-notify}/bin/agent-notify complete 'Claude - Task Completed' claude";
                   }
                 ];
               }
@@ -114,16 +114,16 @@ in
               {
                 matcher = "";
                 hooks = [
-                  # Flags the session that needs attention, in whichever
+                  # Flags the window that needs attention, in whichever
                   # multiplexer is running: the tmux status bar, or a marker on
-                  # the wezterm tab title.
+                  # the wezterm tab title. Shared with codex and opencode.
                   {
                     type = "command";
-                    command = "${pkgs.claude-attention}/bin/claude-attention";
+                    command = "${pkgs.agent-attention}/bin/agent-attention Claude --mark-only";
                   }
                   {
                     type = "command";
-                    command = "~/.local/bin/claude-notify message 'Claude - Needs Input'";
+                    command = "${pkgs.agent-notify}/bin/agent-notify message 'Claude - Needs Input' claude";
                   }
                 ];
               }

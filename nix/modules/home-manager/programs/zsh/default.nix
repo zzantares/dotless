@@ -167,8 +167,8 @@ in
             source "${config.home.homeDirectory}/.nix-profile/etc/profile.d/nix.sh"
           fi
 
-          # Creates a menu for tmux-fzf that exposes Claude Code sessions (defined in overlays)
-          export TMUX_FZF_MENU="Claude Sessions\n${pkgs.tmux-claude-picker}/bin/tmux-claude-picker\n"
+          # Creates a menu for tmux-fzf that exposes agent sessions (defined in overlays)
+          export TMUX_FZF_MENU="Agent Sessions\n${pkgs.tmux-agent-picker}/bin/tmux-agent-picker\n"
         ''
         + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
           # Workaround for: https://github.com/Mic92/sops-nix/issues/687

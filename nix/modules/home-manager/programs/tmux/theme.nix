@@ -38,9 +38,9 @@
     };
   };
 
-  # `claudeStatus` is the path to the attention-marker script.
+  # `agentStatus` is the path to the attention-marker script.
   styles =
-    palette: claudeStatus: with palette; ''
+    palette: agentStatus: with palette; ''
       # status
       set -g status-position bottom
       set -g status "on"
@@ -68,12 +68,12 @@
       set -g status-left "#[fg=${green},bg=${gray}] #S "
 
       # `yellow` is the ANSI slot, so it tracks the terminal palette on its own.
-      set -g status-right "#[fg=yellow]#(${claudeStatus})#[default] %H:%M"
+      set -g status-right "#[fg=yellow]#(${agentStatus})#[default] %H:%M"
 
-      # `@claude_attention` marks a window Claude is waiting on. Only the inactive
+      # `@agent_attention` marks a window an agent is waiting on. Only the inactive
       # format carries it: focusing a window clears the flag anyway. Compare to 1
       # rather than testing emptiness, or a stale `0` on any scope marks the lot.
-      setw -g window-status-format "#[fg=${bg},bg=${blue}] #I #[fg=${fg},bg=${gray}] #{?#{==:#{@claude_attention},1},● ,}#{?window_name,#{b:window_name},#{b:pane_current_command}} "
+      setw -g window-status-format "#[fg=${bg},bg=${blue}] #I #[fg=${fg},bg=${gray}] #{?#{==:#{@agent_attention},1},● ,}#{?window_name,#{b:window_name},#{b:pane_current_command}} "
       setw -g window-status-current-format "#[fg=${bg},bg=${orange}] #I #[fg=${fg},bg=${bg}] #{?window_name,#{b:window_name},#{b:pane_current_command}} "
 
       # --------=== Modes

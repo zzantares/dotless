@@ -470,16 +470,23 @@ in
     fi
   '';
 
-  # Flags the waiting window as needing input, for the Claude Code Notification
-  # hook. herdr: its own notification, which prefix+shift+O then focuses. tmux: a
-  # window option the status bar reads, cleared by the pane-focus-in hook.
-  # wezterm: a tab title marker, cleared by wezterm.lua on a workspace switch.
+  # Flags the waiting window as needing input. `$1` is the harness label, used
+  # for the notification title and the wezterm tab title; `--mark-only` leaves
+  # the notification to a harness that already sends its own. herdr: its own
+  # notification, which prefix+shift+O then focuses. tmux: a window option the
+  # status bar reads, cleared by the pane-focus-in hook. wezterm: a tab title
+  # marker, cleared by wezterm.lua on a workspace switch.
   #
   # herdr comes first: it runs inside a terminal, so WEZTERM_PANE is set there too.
-  claude-attention = final.writeShellScriptBin "claude-attention" ''
+  agent-attention = final.writeShellScriptBin "agent-attention" ''
     #!/usr/bin/env bash
+    agent=''${1:-agent}
+    mark_only=0
+    [ "''${2:-}" = --mark-only ] && mark_only=1
+
     if [ "''${HERDR_ENV:-}" = 1 ] && command -v herdr >/dev/null 2>&1; then
-      herdr notification show "Claude - Needs Input" --sound request >/dev/null 2>&1
+      [ "$mark_only" = 1 ] && exit 0
+      herdr notification show "$agent - Needs Input" --sound request >/dev/null 2>&1
     elif [ -n "''${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
       # Skip the mark when this pane is already on screen in a focused terminal:
       # no focus event follows, so pane-focus-in would never clear it. On screen
@@ -492,38 +499,147 @@ in
         exit 0
       fi
       # Window scope, not session: switching to a sibling window must not clear
-      # a mark you never looked at.
-      tmux set-option -w -t "$TMUX_PANE" @claude_attention 1
+      # a mark you never looked at. The window itself names the agent, through
+      # `window-status-format`'s fallback to `pane_current_command`.
+      tmux set-option -w -t "$TMUX_PANE" @agent_attention 1
     elif [ -n "''${WEZTERM_PANE:-}" ] && command -v wezterm >/dev/null 2>&1; then
       title=$(wezterm cli list --format json 2>/dev/null |
         ${final.jq}/bin/jq -r --argjson p "$WEZTERM_PANE" \
           '.[] | select(.pane_id == $p) | .tab_title' 2>/dev/null)
       case "$title" in
         "● "*) ;;
-        *) wezterm cli set-tab-title --pane-id "$WEZTERM_PANE" "● ''${title:-claude}" ;;
+        *) wezterm cli set-tab-title --pane-id "$WEZTERM_PANE" "● ''${title:-$agent}" ;;
       esac
     fi
   '';
 
-  # Creates a menu for tmux-fzf that exposes Claude Code sessions. A session is
-  # marked when any of its windows is flagged, and picking it lands on that
-  # window rather than wherever the session was left.
-  tmux-claude-picker = final.writeShellScriptBin "tmux-claude-picker" ''
+  # Desktop notification for any agent harness: `agent-notify <sound> <message>
+  # [icon]`. Notifications replace rather than pile up, keyed per project and
+  # per message title, so two harnesses in one project do not overwrite each
+  # other. Sound themes are not always at the FHS path, so check the profile
+  # locations first and fall back to /usr/share.
+  agent-notify = final.writeShellScriptBin "agent-notify" ''
     #!/usr/bin/env bash
-    menu=$(tmux list-windows -a -F '#{session_name}|#{@claude_attention}' | awk -F'|' '
-      { waiting[$1] = waiting[$1] || ($2 == 1); order[++n] = $1 }
+    sound=''${1:-message}
+    message=''${2:-An agent needs attention}
+    icon=''${3:-dialog-information}
+
+    project=''${CLAUDE_PROJECT_DIR:-$PWD}
+    id_dir=''${XDG_RUNTIME_DIR:-/tmp}/agent_notify
+    mkdir -p "$id_dir"
+    key=$(printf '%s' "$project/$message" | ${final.coreutils}/bin/tr -c 'A-Za-z0-9' '_')
+    id_file=$id_dir/$key.id
+
+    prev_id=""
+    [ -f "$id_file" ] && prev_id=$(< "$id_file")
+
+    # Name the session that wants you, not just the directory: the tmux session
+    # or wezterm workspace, falling back to the project directory's name.
+    session=$(${final.tmux}/bin/tmux display-message -p '#S' 2>/dev/null)
+    if [ -z "$session" ] && [ -n "''${WEZTERM_PANE:-}" ]; then
+      session=$(wezterm cli list --format json 2>/dev/null |
+        ${final.jq}/bin/jq -r --argjson p "$WEZTERM_PANE" \
+          '.[] | select(.pane_id == $p) | .workspace' 2>/dev/null)
+    fi
+    [ -n "$session" ] || session=$(${final.coreutils}/bin/basename "$project")
+
+    ${final.libnotify}/bin/notify-send --urgency=normal --expire-time 10000 \
+      --icon "$icon" ''${prev_id:+--replace-id="$prev_id"} --print-id \
+      "$message" "Project: $session" > "$id_file"
+
+    sound_file=""
+    for dir in \
+      "$HOME/.nix-profile/share/sounds/freedesktop/stereo" \
+      "/run/current-system/sw/share/sounds/freedesktop/stereo" \
+      "${final.sound-theme-freedesktop}/share/sounds/freedesktop/stereo" \
+      "/usr/share/sounds/freedesktop/stereo"
+    do
+      if [ -f "$dir/$sound.oga" ]; then
+        sound_file=$dir/$sound.oga
+        break
+      fi
+    done
+    [ -n "$sound_file" ] || exit 0
+
+    # paplay first: that is the working path on the PulseAudio-compat machines.
+    # pw-play needs no server discovery, so it covers pure-PipeWire ones.
+    if command -v pactl >/dev/null 2>&1 && command -v paplay >/dev/null 2>&1; then
+      socket=$(pactl info 2>/dev/null | ${final.gnused}/bin/sed -n 's/^Server String: //p')
+      paplay ''${socket:+--server="unix:$socket"} "$sound_file" 2>/dev/null || true
+    elif command -v pw-play >/dev/null 2>&1; then
+      pw-play "$sound_file" 2>/dev/null || true
+    fi
+  '';
+
+  # Codex's `notify` program. Codex hands it one JSON payload; the docs do not
+  # pin argv or stdin, so read either. Only the two events that wait on a human
+  # mark the window - a finished turn just notifies, like Claude Code's Stop.
+  codex-attention = final.writeShellScriptBin "codex-attention" ''
+    #!/usr/bin/env bash
+    payload=''${1:-}
+    [ -n "$payload" ] || payload=$(cat)
+    event=$(printf '%s' "$payload" | ${final.jq}/bin/jq -r '.type // empty' 2>/dev/null)
+
+    case "$event" in
+      approval-requested | async-question)
+        ${final.agent-attention}/bin/agent-attention Codex --mark-only
+        ${final.agent-notify}/bin/agent-notify message "Codex - Needs Input" codex
+        ;;
+      agent-turn-complete)
+        ${final.agent-notify}/bin/agent-notify complete "Codex - Task Completed" codex
+        ;;
+    esac
+  '';
+
+  # opencode has no shell hook, only plugins, so this is the adapter. Declared
+  # through `programs.opencode.settings.plugin`; opencode also auto-loads
+  # ~/.config/opencode/plugin/*.ts. Store paths are baked in, so the plugin
+  # needs nothing on PATH.
+  opencode-attention-plugin = final.writeTextFile {
+    name = "opencode-attention-plugin";
+    destination = "/attention.ts";
+    text = ''
+      const attention = "${final.agent-attention}/bin/agent-attention"
+      const notify = "${final.agent-notify}/bin/agent-notify"
+
+      export const Attention = async ({ $ }) => ({
+        event: async ({ event }) => {
+          if (event.type === "permission.asked") {
+            await $`''${attention} opencode --mark-only`.nothrow()
+            await $`''${notify} message "opencode - Needs Input" opencode`.nothrow()
+          } else if (event.type === "session.idle") {
+            await $`''${notify} complete "opencode - Task Completed" opencode`.nothrow()
+          }
+        },
+      })
+    '';
+  };
+
+  # Creates a menu for tmux-fzf that exposes agent sessions. A session is marked
+  # when any of its windows is waiting, with a count when more than one is, and
+  # picking it lands on the first waiting window rather than wherever the
+  # session was left.
+  tmux-agent-picker = final.writeShellScriptBin "tmux-agent-picker" ''
+    #!/usr/bin/env bash
+    menu=$(tmux list-windows -a -F '#{session_name}|#{@agent_attention}' | awk -F'|' '
+      { waiting[$1] += ($2 == 1); order[++n] = $1 }
       END {
-        for (i = 1; i <= n; i++)
-          if (!seen[order[i]]++) print (waiting[order[i]] ? "● " : "  ") order[i]
+        for (i = 1; i <= n; i++) {
+          s = order[i]
+          if (seen[s]++) continue
+          if (waiting[s] > 1) print "● " s " ×" waiting[s]
+          else if (waiting[s] == 1) print "● " s
+          else print "  " s
+        }
       }')
 
     selected=$(printf '%s\n' "$menu" | sort -r | fzf --ansi --reverse --no-sort)
     [ -n "$selected" ] || exit 0
 
-    session=$(printf '%s' "$selected" | sed 's/^[● ]*//')
+    session=$(printf '%s' "$selected" | sed -e 's/^[● ]*//' -e 's/ ×[0-9]*$//')
     tmux switch-client -t "$session" || exit 1
 
-    window=$(tmux list-windows -t "$session" -F '#{window_index}|#{@claude_attention}' |
+    window=$(tmux list-windows -t "$session" -F '#{window_index}|#{@agent_attention}' |
       awk -F'|' '$2 == 1 { print $1; exit }')
     [ -n "$window" ] && tmux select-window -t "$session:$window"
   '';
