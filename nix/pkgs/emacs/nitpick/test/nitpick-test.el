@@ -1417,6 +1417,19 @@ stub can answer the three calls a tree needs."
       (set-window-buffer (selected-window) pane)
       (should-not (nitpick-tree--suspended-args)))))
 
+(ert-deftest nitpick-test-tree-resumes-nothing-in-another-repository ()
+  "The key is for a review of the repository you are in, not yesterday's."
+  (nitpick-test--with-windows (pane)
+    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+      (with-current-buffer pane
+        (setq-local nitpick-tree--root "/tmp"))
+      (nitpick-test--with-stubs
+          ((magit-toplevel (lambda (&rest _) "/usr")))
+        (should-not (nitpick-tree--suspended-args)))
+      (nitpick-test--with-stubs
+          ((magit-toplevel (lambda (&rest _) "/tmp/")))
+        (should (nitpick-tree--suspended-args))))))
+
 (ert-deftest nitpick-test-tree-resumes-nothing-without-a-pane ()
   "No review was left anywhere, so the command reads the current repository."
   (let ((nitpick-tree-buffer-name " *nitpick-test-absent*"))
@@ -1623,17 +1636,42 @@ run before diff-hl has defined them."
       (nitpick-tree--unpaint)
       (should-not called))))
 
-(ert-deftest nitpick-test-tree-close-takes-the-buffer-with-the-window ()
-  "It holds a diff read once; opening again reads a fresh one."
+(ert-deftest nitpick-test-tree-close-buries-the-buffer-with-the-window ()
+  "Buried the way magit buries its own, so the review comes back as it was."
   (let ((nitpick-tree-buffer-name "*nitpick-test-pane*")
         (nitpick-tree--painted nil))
-    (get-buffer-create nitpick-tree-buffer-name)
-    (save-window-excursion
-      (delete-other-windows)
-      (set-window-buffer (split-window) nitpick-tree-buffer-name)
-      (should (nitpick-tree--window))
+    (unwind-protect
+        (progn
+          (get-buffer-create nitpick-tree-buffer-name)
+          (save-window-excursion
+            (delete-other-windows)
+            (set-window-buffer (split-window) nitpick-tree-buffer-name)
+            (should (nitpick-tree--window))
+            (nitpick-tree-close)
+            (should-not (nitpick-tree--window))
+            (should (buffer-live-p (get-buffer nitpick-tree-buffer-name)))))
+      (kill-buffer nitpick-tree-buffer-name))))
+
+(ert-deftest nitpick-test-tree-close-releases-the-diff ()
+  "Off screen the diff is a magit buffer again: no pane, no `j' and no `q'."
+  (nitpick-test--with-windows (diff)
+    (let ((nitpick-tree-buffer-name "*nitpick-test-absent-pane*")
+          (nitpick-tree--diff-buffer diff)
+          (nitpick-tree--painted nil))
+      (nitpick-tree--claim diff)
+      (should (buffer-local-value 'nitpick-tree-diff-mode diff))
       (nitpick-tree-close)
-      (should-not (get-buffer nitpick-tree-buffer-name)))))
+      (should-not (buffer-local-value 'nitpick-tree-diff-mode diff)))))
+
+(ert-deftest nitpick-test-tree-suspend-keeps-the-diff-claimed ()
+  "A review left for a file is still the pane's: `q' there still closes it."
+  (nitpick-test--with-windows (pane diff)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (nitpick-tree--diff-buffer diff))
+      (nitpick-tree--claim diff)
+      (set-window-buffer (selected-window) pane)
+      (nitpick-tree--suspend)
+      (should (buffer-local-value 'nitpick-tree-diff-mode diff)))))
 
 (ert-deftest nitpick-test-tree-close-is-fine-with-no-pane-at-all ()
   "Nothing open is not an error, so the key is safe to lean on."
@@ -2237,13 +2275,13 @@ buffer of 300 characters."
       (should (= (length (window-list)) 2))
       (should-not nitpick-tree--window-config))))
 
-(ert-deftest nitpick-test-tree-close-forgets-the-diff-it-navigated ()
-  "The buffer stays, the way magit's buffers do; the next review re-reads it."
+(ert-deftest nitpick-test-tree-close-keeps-the-diff-it-navigated ()
+  "Burying a review keeps both halves: putting it back re-reads this range."
   (nitpick-test--with-windows (diff)
     (let ((nitpick-tree--diff-buffer diff)
           (nitpick-tree--window-config nil))
       (nitpick-tree-close)
-      (should-not nitpick-tree--diff-buffer)
+      (should (eq nitpick-tree--diff-buffer diff))
       (should (buffer-live-p diff)))))
 
 ;;;; Visiting the base's blob from a diff

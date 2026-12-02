@@ -1144,14 +1144,21 @@ every plain letter itself."
 
 (defun nitpick-tree--suspended-args ()
   "Return the `nitpick-tree' arguments of the review left off screen, or nil.
-A pane alive with no window is one `o' left for a file: what it holds is the
-review to put back - the same root, revision and patch it was read with,
-rather than a git review re-derived from whatever buffer the point wandered
-into."
-  (let ((buffer (get-buffer nitpick-tree-buffer-name)))
-    (and buffer
+A pane alive with no window is a review put aside - by `o', which opens a
+file, or by `q', which buries it.  What it holds is the review to put back:
+the same root, revision and patch it was read with, rather than a git review
+re-derived from whatever buffer the point wandered into.
+
+Its own repository only.  Elsewhere the key is for a review of the repository
+you are in, and a buried pane from yesterday is not it; outside a repository
+there is nothing else it could mean, so the review comes back."
+  (let* ((buffer (get-buffer nitpick-tree-buffer-name))
+         (root (and buffer (buffer-local-value 'nitpick-tree--root buffer)))
+         (here (and (fboundp 'magit-toplevel) (ignore-errors (magit-toplevel)))))
+    (and root
          (not (nitpick-tree--window))
-         (list (buffer-local-value 'nitpick-tree--root buffer)
+         (or (null here) (file-equal-p here root))
+         (list root
                (buffer-local-value 'nitpick-tree--revision buffer)
                (buffer-local-value 'nitpick-tree--patch buffer)))))
 
@@ -1195,6 +1202,15 @@ thing `o' in the pane does.  Any other diff in Emacs is untouched."
 Every diff the pane reads goes through here, and nothing else does."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer (nitpick-tree-diff-mode 1)))
+  buffer)
+
+(defun nitpick-tree--release (buffer)
+  "Turn `nitpick-tree-diff-mode' off in BUFFER, and return BUFFER.
+What `nitpick-tree-close' undoes a claim with.  A review left for a file
+keeps its claim: the pane is still the one driving that diff, and one key
+puts it back on screen."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer (nitpick-tree-diff-mode -1)))
   buffer)
 
 ;;;; treemacs node types
@@ -1301,14 +1317,16 @@ inside a side window, where it is an error."
       (set-window-configuration config))))
 
 (defun nitpick-tree-close ()
-  "Close the pane, undo its painting and give the frame back.
-The buffer goes with the window: it holds a diff read once, and opening again
-reads a fresh one.  A base set along the way stays - that is the revision
-being reviewed rather than a way of drawing it, and
-`nitpick-diff-hl-set-base' is what changes it.
+  "Bury the pane, undo its painting and give the frame back.
+`q' from either half of a review: the windows go, the diff is widened again
+and the whole-line painting the pane turned on goes off.  A base set along the
+way stays - that is the revision being reviewed rather than a way of drawing
+it, and `nitpick-diff-hl-set-base' is what changes it.
 
-The magit diff buffer stays too, the way magit's own buffers do; it is only
-forgotten, so the next review reads its own range."
+Buried rather than killed, the way magit buries its own buffers, so
+`nitpick-tree' opens this same review again on the line it was left on.  A
+prefix argument is how to ask for a new one, and another repository gets its
+own review rather than this one back."
   (interactive)
   (let ((buffer (get-buffer nitpick-tree-buffer-name))
         (untracked (get-buffer nitpick-tree-untracked-buffer-name)))
@@ -1317,11 +1335,13 @@ forgotten, so the next review reads its own range."
         (delete-window window)))
     (nitpick-tree--unpaint)
     (nitpick-tree--widen)
-    (setq nitpick-tree--diff-buffer nil)
-    (when (buffer-live-p buffer)
-      (kill-buffer buffer))
-    (when (buffer-live-p untracked)
-      (kill-buffer untracked))
+    ;; A magit diff again until the review is back on screen: `j' has no pane
+    ;; to step back to and `q' nothing to close.
+    (nitpick-tree--release nitpick-tree--diff-buffer)
+    (nitpick-tree--release untracked)
+    (dolist (dead (list buffer untracked))
+      (when (buffer-live-p dead)
+        (bury-buffer dead)))
     (nitpick-tree--give-frame-back)))
 
 (defun nitpick-tree--display (buffer)

@@ -105,12 +105,18 @@ two are walked with one pair of keys - the pane and the diff beside it are
 what diffnav calls its panels, and they switch the same way there. `C-w` does
 it too, from either side.
 
-Opening a file ends the review: the pane and the diff leave the frame to the
+Opening a file leaves the review: the pane and the diff leave the frame to the
 file, which is an ordinary buffer with ordinary keys - `q` there is whatever
 `q` is everywhere else. `nitpick-tree` puts the review back as it was, on the
-line the point was on and with the same diff beside it, so reading, fixing
-and reading on is one key each way. `q`, from either the pane or its diff, is
-what closes a review for good.
+line the point was on and with the same diff beside it, so reading, fixing and
+reading on is one key each way.
+
+`q`, from either the pane or its diff, is the other way out: it gives the
+frame back, widens the diff and turns the pane's painting off. The pane is
+buried rather than killed, the way magit buries its own buffers, so
+`nitpick-tree` opens that same review again on the line it was left on - in
+the repository it was read from. Anywhere else the key reads the repository
+you are in, and `C-u` always asks for a new review.
 
 Opening takes the frame and `q` gives it back, the way magit's status buffer
 does - the pane and its diff want the frame to themselves. `nitpick-tree-full-frame`
@@ -135,12 +141,12 @@ diff-hl loaded - the line mode reads its highlight slots as it starts.
 Calling it again closes the pane and undoes the painting it turned on - one
 key for both directions. A painting you turned on yourself with
 `nitpick-diff-hl-line-mode` is yours and survives; so does the base, which is
-the revision under review rather than a way of drawing it. The buffer goes
-with the window, since it holds a diff read once.
+the revision under review rather than a way of drawing it. The pane buffer is
+buried with its window, so the review it holds can come back.
 
 `C-u` always opens, so it is also how an open pane is pointed somewhere new,
 and `q` in the pane closes it the same way the toggle does - treemacs' own `q`
-would bury it and leave the painting on.
+would bury the pane and leave the painting on.
 
 `r` re-reads the diff; committing, staging and unstaging redraw it too,
 because git gives no notification of its own and a pane of a diff goes stale
