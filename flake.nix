@@ -46,7 +46,7 @@
     doomemacs.url = "github:doomemacs/doomemacs";
     doomemacs.flake = false;
 
-    zed-editor.url = "github:zed-industries/zed?ref=v1.24.2";
+    zed-editor.url = "github:zed-industries/zed?ref=v1.31.0";
     zed-editor.inputs.nixpkgs.follows = "nixpkgs";
 
     opencode.url = "github:anomalyco/opencode?ref=v1.18.25";
