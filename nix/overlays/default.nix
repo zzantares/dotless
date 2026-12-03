@@ -841,7 +841,9 @@ in
         with final.myHaskellPackages;
         [
           cabal-fmt
-          cabal-install
+          # HLS drags cabal-add in, and with it an older cabal-install whose
+          # `cabal` collides here. Priority picks this newer one.
+          (final.lib.hiPrio cabal-install)
           cabal-plan
           ghcid
         ]
