@@ -877,7 +877,7 @@ in
     clojure = final.buildEnv {
       name = "clojure-toolchain";
       paths = with final; [
-        babashka
+        # babashka + neil (a bb script) off: graalvm 25.6 native-image wants .a.symbols manifests glibcStatic lacks. Re-add once nixpkgs builds bb.
         clj-kondo
         cljfmt
         clojure
@@ -885,7 +885,6 @@ in
         jdk
         jet
         leiningen
-        neil
       ];
     };
 
