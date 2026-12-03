@@ -89,6 +89,18 @@ in
     overrides = haskellOverrides;
   };
 
+  # nixpkgs' default set moved to GHC 9.12, whose bundled time and Cabal-syntax
+  # outrun the bounds these two declare. hadolint needs both; they build fine.
+  # Drop them once unstable catches up.
+  haskellPackages = prev.haskellPackages.override (old: {
+    overrides = final.lib.composeExtensions (old.overrides or (_: _: { })) (
+      hself: hsuper: {
+        language-docker = hsLib.doJailbreak hsuper.language-docker;
+        spdx = hsLib.doJailbreak hsuper.spdx;
+      }
+    );
+  });
+
   aspell-with-dicts = final.aspellWithDicts (
     ds: with ds; [
       en
