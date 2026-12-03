@@ -47,11 +47,13 @@ let
     # fails at random, on 9.10 too, taking the batteries closure with it.
     threads = hsLib.dontCheck hsuper.threads;
 
-    # Same QuickCheck <2.16 test bound as doxygen-parser, but these two come
-    # from nixpkgs itself, which has not jailbroken them yet. They reach the
-    # batteries closure through debruijn and vec.
+    # Same QuickCheck <2.16 test bound as doxygen-parser, but these come
+    # from nixpkgs itself, which has not jailbroken them yet. They all sit
+    # in the batteries closure.
+    debruijn = hsLib.doJailbreak hsuper.debruijn;
     fin = hsLib.doJailbreak hsuper.fin;
     skew-list = hsLib.doJailbreak hsuper.skew-list;
+    vec = hsLib.doJailbreak hsuper.vec;
   };
 in
 
