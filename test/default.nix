@@ -8,6 +8,7 @@
 }:
 
 {
+  alacritty-palette = import ./alacritty-palette.nix { inherit inputs self pkgs; };
   appearance-darwin = import ./appearance-darwin.nix { inherit inputs self pkgs; };
   appearance-fallbacks = import ./appearance-fallbacks.nix { inherit inputs self pkgs; };
   appearance-provider = import ./appearance-provider.nix { inherit inputs self pkgs; };

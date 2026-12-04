@@ -12,7 +12,7 @@
   identityFile = ".ssh/id_ed25519.pub";
   gpgKey = "";
   smtpTlsFingerprint = "";
-  alacrittyColors = "kanagawa";
+  alacrittyColors.dark = "kanagawa-dragon";
   gnomeAccentColor = "blue";
   ohMyZshTheme = "robbyrussell";
   shellAliases = { };

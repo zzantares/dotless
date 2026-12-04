@@ -7,19 +7,19 @@
 }:
 
 let
-  themes = import ./colors.nix;
+  inherit (import ./colors.nix { inherit lib; }) resolveModes;
   tomlFormat = pkgs.formats.toml { };
 
   # Alacritty has no idea the desktop has a light mode, so the palette lives in
   # an imported file that `appearance-switch` overwrites. `live_config_reload`
   # watches imports too, so running windows repaint without a restart.
   activeColors = "${config.xdg.configHome}/alacritty/colors-active.toml";
-  paletteFile = name: tomlFormat.generate "alacritty-${name}.toml" { colors = themes.${name}; };
 
-  palettes = {
-    dark = paletteFile profile.alacrittyColors;
-    light = paletteFile (profile.alacrittyColorsLight or "solarized-light");
-  };
+  # Each mode names a palette dotless ships, an alacritty theme file, or the
+  # `colors` table itself; `resolveModes` in colors.nix takes all three.
+  palettes = lib.mapAttrs (
+    mode: colors: tomlFormat.generate "alacritty-colors-${mode}.toml" { inherit colors; }
+  ) (resolveModes (profile.alacrittyColors or { }));
 
 in
 {

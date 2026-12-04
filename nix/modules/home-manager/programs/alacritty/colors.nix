@@ -1,92 +1,48 @@
+{ lib }:
+
 let
   fromFile = name: (builtins.fromTOML (builtins.readFile (./themes + "/${name}.toml"))).colors;
-in
-{
-  yorumi-abyss = fromFile "yorumi-abyss";
-  yorumi-mist = fromFile "yorumi-mist";
-  solarized-light = fromFile "solarized-light";
 
-  iterm = {
-    # Default colors
-    primary = {
-      background = "0x101421";
-      foreground = "0xfffbf6";
+  palettes = {
+    yorumi-abyss = fromFile "yorumi-abyss";
+    yorumi-mist = fromFile "yorumi-mist";
+    solarized-light = fromFile "solarized-light";
+    kanagawa-wave = fromFile "kanagawa-wave";
+    kanagawa-dragon = fromFile "kanagawa-dragon";
+
+    iterm = {
+      # Default colors
+      primary = {
+        background = "0x101421";
+        foreground = "0xfffbf6";
+      };
+
+      # Normal colors
+      normal = {
+        black = "0x2e2e2e";
+        red = "0xeb4129";
+        green = "0xabe047";
+        yellow = "0xf6c744";
+        blue = "0x47a0f3";
+        magenta = "0x7b5cb0";
+        cyan = "0x64dbed";
+        white = "0xe5e9f0";
+      };
+
+      # Bright colors
+      bright = {
+        black = "0x565656";
+        red = "0xec5357";
+        green = "0xc0e17d";
+        yellow = "0xf9da6a";
+        blue = "0x49a4f8";
+        magenta = "0xa47de9";
+        cyan = "0x99faf2";
+        white = "0xffffff";
+      };
     };
 
-    # Normal colors
-    normal = {
-      black = "0x2e2e2e";
-      red = "0xeb4129";
-      green = "0xabe047";
-      yellow = "0xf6c744";
-      blue = "0x47a0f3";
-      magenta = "0x7b5cb0";
-      cyan = "0x64dbed";
-      white = "0xe5e9f0";
-    };
-
-    # Bright colors
-    bright = {
-      black = "0x565656";
-      red = "0xec5357";
-      green = "0xc0e17d";
-      yellow = "0xf9da6a";
-      blue = "0x49a4f8";
-      magenta = "0xa47de9";
-      cyan = "0x99faf2";
-      white = "0xffffff";
-    };
-  };
-
-  kanagawa = {
-    draw_bold_text_with_bright_colors = true;
-
-    primary = {
-      background = "0x1f1f28";
-      foreground = "0xdcd7ba";
-    };
-
-    normal = {
-      black = "0x090618";
-      red = "0xc34043";
-      green = "0x76946a";
-      yellow = "0xc0a36e";
-      blue = "0x7e9cd8";
-      magenta = "0x957fb8";
-      cyan = "0x6a9589";
-      white = "0xc8c093";
-    };
-
-    bright = {
-      black = "0x727169";
-      red = "0xe82424";
-      green = "0x98bb6c";
-      yellow = "0xe6c384";
-      blue = "0x7fb4ca";
-      magenta = "0x938aa9";
-      cyan = "0x7aa89f";
-      white = "0xdcd7ba";
-    };
-
-    selection = {
-      background = "0x2d4f67";
-      foreground = "0xc8c093";
-    };
-
-    indexed_colors = [
-      {
-        index = 16;
-        color = "0xffa066";
-      }
-      {
-        index = 17;
-        color = "0xff5d62";
-      }
-    ];
-  };
-
-  modus = {
-    operandi = {
+    modus-operandi = {
       normal = {
         black = "#d7d7d7";
         blue = "#2544bb";
@@ -125,7 +81,7 @@ in
       };
     };
 
-    operandi-tinted = {
+    modus-operandi-tinted = {
       normal = {
         black = "#efe9dd";
         red = "#a60000";
@@ -164,7 +120,7 @@ in
       };
     };
 
-    operandi-deuteranopia = {
+    modus-operandi-deuteranopia = {
       normal = {
         black = "#f2f2f2";
         red = "#a60000";
@@ -203,4 +159,43 @@ in
       };
     };
   };
+
+  # A palette is the name of one dotless ships, a TOML file in alacritty's own
+  # theme format, or the `colors` table itself as an attrset.
+  isFile = spec: lib.isPath spec || (lib.isString spec && lib.hasPrefix "/" spec);
+
+  resolve =
+    spec:
+    if lib.isAttrs spec then
+      spec
+    else if isFile spec then
+      (builtins.fromTOML (builtins.readFile spec)).colors
+    else if palettes ? ${spec} then
+      palettes.${spec}
+    else
+      throw "alacritty: unknown palette ${toString spec}. Pass an absolute path, a `colors` attrset, or one of: ${lib.concatStringsSep ", " (lib.attrNames palettes)}.";
+
+  defaults = {
+    dark = "kanagawa-dragon";
+    light = "solarized-light";
+  };
+
+  # The two modes are one attribute so a profile sets both in one place, and
+  # the keys here are the only two: a `colors` table at this level would read
+  # as a mode name, which is the one shape `resolve` could not tell apart.
+  resolveModes =
+    spec:
+    let
+      unknown = lib.subtractLists (lib.attrNames defaults) (lib.attrNames spec);
+    in
+    if !lib.isAttrs spec then
+      throw "alacritty: alacrittyColors takes { dark = …; light = …; }; move ${toString spec} under `dark`."
+    else if unknown != [ ] then
+      throw "alacritty: alacrittyColors has no key ${lib.concatStringsSep ", " unknown}, only `dark` and `light`. A `colors` table goes under one of them."
+    else
+      lib.mapAttrs (mode: default: resolve (spec.${mode} or default)) defaults;
+
+in
+{
+  inherit palettes resolve resolveModes;
 }

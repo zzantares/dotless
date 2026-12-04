@@ -220,7 +220,10 @@ profile = {
   shellAliases        = { terraform = "tofu"; };
 
   # Aesthetics (optional — dotless provides defaults)
-  alacrittyColors  = "yorumi-abyss";
+  alacrittyColors  = {              # see "Alacritty" below
+    dark  = "kanagawa-dragon";
+    light = "solarized-light";
+  };
   gnomeAccentColor = "blue";
   ohMyZshTheme     = "sorin";
   wallpaper        = null;
@@ -316,6 +319,47 @@ Or repoint the input it comes from, which is usually what you want:
 ```nix
 inputs.dotless.inputs.doomemacs.url = "github:doomemacs/doomemacs/<rev>";
 ```
+
+### Alacritty
+
+`alacrittyColors.dark` and `alacrittyColors.light` are the palettes for the
+desktop's two appearance modes. Set either alone; the other keeps its default,
+`kanagawa-dragon` and `solarized-light`. They are the only two keys the
+attribute takes.
+
+Each one takes any of three forms. A name dotless ships:
+
+```nix
+alacrittyColors.dark = "kanagawa-wave";
+```
+
+`kanagawa-wave`, `kanagawa-dragon`, `yorumi-abyss`, `yorumi-mist`,
+`solarized-light`, `iterm`, `modus-operandi`, `modus-operandi-tinted`,
+`modus-operandi-deuteranopia`.
+
+A theme file in alacritty's own format, so any published theme works unchanged:
+
+```nix
+alacrittyColors.dark = "${inputs.self}/themes/gruvbox-dark.toml";
+```
+
+Or the `colors` table itself:
+
+```nix
+alacrittyColors.dark = {
+  primary = { background = "#101010"; foreground = "#f0f0f0"; };
+  normal.red = "#c4746e";
+};
+```
+
+That last form is why the modes are nested: a `colors` table written directly
+under `alacrittyColors` would be indistinguishable from a pair of modes, so
+the attribute rejects any key but `dark` and `light`.
+
+Whichever form, dotless writes the palette to `colors-dark.toml` and
+`colors-light.toml` and the appearance switch copies the live one over
+`colors-active.toml`, which alacritty imports and reloads. Don't write those
+files yourself - the switch owns them.
 
 ### Zed
 
