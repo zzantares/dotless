@@ -372,14 +372,21 @@ in
       # and KeepAlive restarts it. dark-mode-notify runs the switch itself on
       # startup, which is why there is no separate pre-step here.
       launchd.agents = lib.mkIf (pkgs.stdenv.hostPlatform.isDarwin && provider.watch != null) {
-        appearance-switch.config = {
-          ProgramArguments = [ "${watcher}/bin/appearance-watch" ];
-          RunAtLoad = true;
-          KeepAlive = true;
+        appearance-switch = {
+          # Home Manager writes a plist only for an agent that is enabled, and
+          # it defaults to off. Without this the agent is built and never
+          # installed, so nothing follows the toggle.
+          enable = true;
 
-          # Ask macOS for the interactive scheduling tier, as the emacs agent
-          # does: this repaints what the user is looking at.
-          ProcessType = "Interactive";
+          config = {
+            ProgramArguments = [ "${watcher}/bin/appearance-watch" ];
+            RunAtLoad = true;
+            KeepAlive = true;
+
+            # Ask macOS for the interactive scheduling tier, as the emacs agent
+            # does: this repaints what the user is looking at.
+            ProcessType = "Interactive";
+          };
         };
       };
     })
