@@ -82,6 +82,7 @@ in
             tree-sitter-javascript
             tree-sitter-jinja2
             tree-sitter-json
+            tree-sitter-kotlin
             tree-sitter-latex
             tree-sitter-lua
             tree-sitter-make

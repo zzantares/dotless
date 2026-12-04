@@ -167,6 +167,7 @@
             pkgs = import nixpkgs {
               inherit system;
               config.allowUnfree = true;
+              config.android_sdk.accept_license = true;
               overlays = [ self.overlays.default ];
             };
           in
@@ -183,6 +184,7 @@
                 opencode
                 fonts
                 wallpapers
+                kotlin-lsp
                 linear-cli
                 nitpick-cli
                 pr-tools

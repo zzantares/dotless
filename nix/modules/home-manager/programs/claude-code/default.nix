@@ -158,6 +158,14 @@ in
         };
       };
 
+      kotlin = {
+        command = lib.getExe' pkgs.kotlin-lsp "kotlin-lsp";
+        extensionToLanguage = {
+          ".kt" = "kotlin";
+          ".kts" = "kotlin";
+        };
+      };
+
       lua = {
         command = lib.getExe' pkgs.lua-language-server "lua-language-server";
         extensionToLanguage = {

@@ -183,6 +183,7 @@ in
         "(haskell +lsp)"
         "json"
         "(javascript +lsp)"
+        "(kotlin +lsp)"
         "(lean +lsp)"
         "(lua +lsp)"
         "markdown"

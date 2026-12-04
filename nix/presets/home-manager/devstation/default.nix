@@ -108,6 +108,13 @@ in
 
       # Speed up Emacs LSP: https://emacs-lsp.github.io/lsp-mode/page/performance/#use-plists-for-deserialization
       LSP_USE_PLISTS = lib.mkDefault "true";
+
+      # Gradle and Studio both read ANDROID_HOME; ANDROID_SDK_ROOT is the name
+      # the older tooling still looks for. The store path is read-only, so a
+      # project also needs `sdk.dir=$ANDROID_HOME' in its local.properties.
+      ANDROID_HOME = lib.mkDefault "${pkgs.android-sdk}/libexec/android-sdk";
+      ANDROID_SDK_ROOT = lib.mkDefault "${pkgs.android-sdk}/libexec/android-sdk";
+      JAVA_HOME = lib.mkDefault pkgs.jdk.home;
     };
 
   # Crates pinned for offline use (pkgs.rust-batteries), reachable two ways.
@@ -467,6 +474,14 @@ in
       rust-analyzer = {
         command = [ (lib.getExe' pkgs.rust-analyzer "rust-analyzer") ];
         extensions = [ ".rs" ];
+      };
+
+      kotlin = {
+        command = [ (lib.getExe' pkgs.kotlin-lsp "kotlin-lsp") ];
+        extensions = [
+          ".kt"
+          ".kts"
+        ];
       };
 
       lua = {

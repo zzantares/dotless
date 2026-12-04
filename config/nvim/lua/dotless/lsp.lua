@@ -10,6 +10,7 @@ M.servers = {
 	"tofu_ls",
 	"nixd",
 	"bashls",
+	"kotlin_lsp",
 }
 
 function M.setup(opts)

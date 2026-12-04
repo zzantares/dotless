@@ -41,6 +41,7 @@
 (load! "parts/spell-fu")
 (load! "parts/sql")
 (load! "parts/haskell")
+(load! "parts/kotlin")
 (load! "parts/keys-global")
 (load! "parts/drag-stuff")
 (load! "parts/pdf")

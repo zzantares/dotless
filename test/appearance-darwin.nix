@@ -22,6 +22,10 @@ let
       hostPkgs = import inputs.nixpkgs {
         inherit system;
         config.allowUnfree = true;
+        # devstation points ANDROID_HOME at pkgs.android-sdk, which androidenv
+        # refuses to evaluate without this. Real configs get it from
+        # nix/modules/nixpkgs; this harness builds its own pkgs.
+        config.android_sdk.accept_license = true;
         overlays = [ self.overlays.default ];
       };
     in

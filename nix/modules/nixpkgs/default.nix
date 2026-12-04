@@ -17,6 +17,10 @@
   # TODO later do this via a whitelist
   nixpkgs.config.allowUnfree = true;
 
+  # androidenv refuses to build the SDK without this; the licences are Google's
+  # SDK terms, accepted once here rather than per sdkmanager invocation.
+  nixpkgs.config.android_sdk.accept_license = true;
+
   nixpkgs.overlays = [
     # inputs.dotless refers to the dotless flake input — the README establishes
     # "dotless" as the conventional name: `inputs.dotless.url = "..."`.

@@ -383,6 +383,24 @@ in
   tea-dash = final.callPackage ./../pkgs/tea-dash { };
 
   rust-batteries = final.callPackage ./../pkgs/rust-batteries { };
+
+  kotlin-lsp = final.callPackage ./../pkgs/kotlin-lsp { };
+
+  # Nix owns the SDK, so it is read-only: Studio cannot install into it, and a
+  # Gradle project needs `sdk.dir=$ANDROID_HOME' in its local.properties.
+  # Emulator, system images and NDK are off - each is multi-GB, and a plain
+  # Compose/Android target needs none of them. Flip them on when an app does.
+  android-sdk =
+    (final.androidenv.composeAndroidPackages {
+      cmdLineToolsVersion = "latest";
+      platformToolsVersion = "latest";
+      buildToolsVersions = [ "latest" ];
+      platformVersions = [ "latest" ];
+      includeNDK = false;
+      includeEmulator = false;
+      includeSystemImages = false;
+      includeSources = false;
+    }).androidsdk;
   cargo-warm = final.rust-batteries.warm;
 
   # Docs packed from the toolchains themselves, so the versions cannot drift
@@ -711,9 +729,27 @@ in
       ];
     };
 
+    kotlin = final.buildEnv {
+      name = "kotlin-toolchain";
+      paths = with final; [
+        detekt
+        gradle
+        jdk
+        kotlin
+        ktlint
+        # JetBrains' own server, not `kotlin-language-server': the community one
+        # is weak on Gradle multiplatform projects. Needs `--stdio' - it listens
+        # on a socket otherwise.
+        kotlin-lsp
+      ];
+    };
+
     android = final.buildEnv {
       name = "android-toolchain";
-      paths = prev.lib.optionals prev.stdenv.hostPlatform.isLinux (
+      paths = [
+        final.android-sdk
+      ]
+      ++ prev.lib.optionals prev.stdenv.hostPlatform.isLinux (
         with final;
         [
           (symlinkJoin {

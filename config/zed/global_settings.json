@@ -18,8 +18,12 @@
   // Zed has no packaging story Nix can drive, so extensions are declared
   // here and Zed fetches them on first launch. The Lean 4 one finds `lake`
   // on PATH, which `toolchains.lean` puts there, and ships its own grammar.
+  // The Kotlin extension defaults to the community server; pointing it at
+  // JetBrains' `kotlin-lsp` needs the server id the extension registers,
+  // which only shows up once Zed has fetched it.
   "auto_install_extensions": {
-    "lean4": true
+    "lean4": true,
+    "kotlin": true
   },
 
   // By default clang and gcc by will recognize *.C and *.H (uppercase extensions)
