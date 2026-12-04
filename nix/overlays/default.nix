@@ -877,7 +877,7 @@ in
     clojure = final.buildEnv {
       name = "clojure-toolchain";
       paths = with final; [
-        # babashka + neil (a bb script) off: graalvm 25.6 native-image wants .a.symbols manifests glibcStatic lacks. Re-add once nixpkgs builds bb.
+        # graalvm 25.6 breaks babashka + neil (bb script) re-enable once nixpkgs fixes bb.
         clj-kondo
         cljfmt
         clojure
