@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   # Agents whose Forgejo MCP needs the token. claude-code's MCP wraps its binary
@@ -32,6 +37,19 @@ in
     + lib.optionalString usesForgejoMcp ''
       export FORGEJO_ACCESS_TOKEN="${config.sops.placeholder.forgejo_mcp_token}";
     '';
+
+  # nix's github: fetcher hits api.github.com: 60 calls/hr per IP anonymously.
+  # It reads credentials only from access-tokens, never $GITHUB_TOKEN. !include
+  # keeps the token out of the store and no-ops before sops renders it.
+  sops.templates.nix-access-tokens = lib.mkIf config.programs.gh.enable {
+    content = "access-tokens = github.com=${config.sops.placeholder.github_auth_token}";
+  };
+
+  nix = lib.mkIf config.programs.gh.enable {
+    # only used to validate the generated nix.conf at build time
+    package = lib.mkDefault pkgs.nix;
+    extraOptions = "!include ${config.sops.templates.nix-access-tokens.path}";
+  };
 
   # Load the env secrets into the shell environment
   programs.zsh.initContent = lib.mkBefore ''
