@@ -41,6 +41,7 @@ let
   # One lazy.nvim spec file each, under lua/dotless/plugins.
   pluginNames = [
     "base"
+    "diffview"
     "fzf-lua"
     "lean"
     "mini"

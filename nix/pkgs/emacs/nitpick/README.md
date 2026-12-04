@@ -410,7 +410,8 @@ number for the repo at hand - and opens the forge's own diff of it in the pane.
 `gh pr diff <url> | nitpick` reads the same patch; what naming the pull request
 adds is the forge - the checkout below, and the comments a review is for.
 
-From a terminal that is `nitpick --pr`, which is what `e` in gh-dash runs:
+From a terminal that is `nitpick --pr`, which is what `e` in gh-dash and
+tea-dash reaches through `pr-nitpick`:
 
 ```sh
 nitpick --pr dlvhdr/gh-dash#447
@@ -420,6 +421,19 @@ nitpick --pr 42
 
 Same spellings, and a bare number means a pull request of the repository the
 command was run in - the shell's, not whatever buffer the daemon is sitting on.
+
+The patch itself comes from `gh pr diff`, so this route is GitHub's. For a
+Gitea, Forgejo or Codeberg PR, `pr-nitpick` checks it out with `git pr` first
+and opens the pane on that worktree instead:
+
+```sh
+nitpick --review <dir> --base origin/main...
+```
+
+Which is `nitpick-tree` with both arguments given, so nothing is asked and no
+forge is involved - the files are real, and what the pane lists is what the
+branch changed since it left its base. Comments still need a pull request the
+`gh` CLI can answer for (dotless #99).
 
 What a patch has no answer for is the files. `o` in the pane and `RET` on a
 hunk are the questions that need them, so they are what checks the PR out:

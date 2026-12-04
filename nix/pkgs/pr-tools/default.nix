@@ -11,17 +11,18 @@
   git,
   gnugrep,
   jq,
+  nitpick-cli,
 }:
 
 # The worktree front ends for the shell library this repo ships under
 # ~/.local/lib/sh, which until now had no assembled tool to go with it:
 # `git wt` starts and finishes a branch of your own, `git pr` checks out
-# someone else's, and `pr-diff` / `pr-review` are what the gh-dash keys in the
-# devstation preset call to read and review one.
+# someone else's, and `pr-diff` / `pr-review` / `pr-nitpick` are what the
+# gh-dash and tea-dash keys in the devstation preset call to read one.
 #
-# `pr-review` needs octo.nvim configured in your own neovim; dotless does not
-# wire that up, since it owns no neovim config (unlike Emacs, where it ships
-# `nitpick` outright). Without octo, `R` opens nvim and `Octo` is undefined.
+# `pr-review` needs octo.nvim for GitHub and diffview.nvim elsewhere; dotless
+# ships both in config/nvim. Without them, `R` opens nvim and the command it
+# was told to run is undefined.
 #
 # zoxide and claude stay out of runtimeInputs: git-pr only uses them when they
 # are already on the caller's PATH, and pinning either would pull a second copy
@@ -78,12 +79,23 @@ symlinkJoin {
       coreutils
       diffnav
       git
+      git-main-branch
       git-pr
     ])
     (mk "pr-review" [
       coreutils
       git
+      git-main-branch
       git-pr
+    ])
+    # nitpick-cli is the Emacs end of it; emacsclient and nvim stay out for the
+    # same reason zoxide does - the caller's PATH owns their editor.
+    (mk "pr-nitpick" [
+      coreutils
+      git
+      git-main-branch
+      git-pr
+      nitpick-cli
     ])
   ];
 

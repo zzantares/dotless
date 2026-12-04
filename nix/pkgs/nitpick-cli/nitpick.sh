@@ -1,11 +1,8 @@
 # shellcheck shell=bash
 
-# nitpick - read a diff in Emacs' nitpick pane, as `| diffnav` does.
-#
-# Usage:
-#   git diff | nitpick
-#   nitpick <file.diff>
-#   nitpick --pr owner/repo#42
+# nitpick - read a diff in Emacs' nitpick pane, as `| diffnav` does. The modes
+# are in usage() below; `--pr' reads a pull request, `--review' a worktree that
+# is already checked out at one.
 #
 # Emacs cannot be piped into, so the diff is spooled to a file and the running
 # daemon is told to read it. One spool per repository: a second pipe refreshes
@@ -19,9 +16,12 @@ die() {
 usage() {
 	cat >&2 <<'EOF'
 usage:
-  git diff | nitpick            read the diff on standard input
-  nitpick <file.diff>           read a patch file
-  nitpick --pr <pull request>   review one named by URL, owner/repo#N or number
+  git diff | nitpick                     read the diff on standard input
+  nitpick <file.diff>                    read a patch file
+  nitpick --pr <pull request>            review one named by URL, owner/repo#N
+                                         or number (GitHub; `gh' fetches it)
+  nitpick --review <dir> --base <rev>    review the worktree at <dir> against
+                                         <rev> - any forge, no patch fetched
 EOF
 }
 
@@ -30,32 +30,59 @@ EOF
 # shellcheck source=/dev/null
 source "$DOTLESS_SH_LIB/emacs.sh"
 
-case "${1:-}" in
-	-h | --help)
-		usage
-		exit 0
-		;;
-esac
-
 # `--pr' reads the forge rather than a patch of ours: `nitpick-pr' fetches the
-# diff and checks the PR out when a file is asked for. No stdin either way.
+# diff and checks the PR out when a file is asked for. `--review' is the half
+# of that for a worktree someone else checked out - `pr-nitpick' for a forge
+# `gh' cannot answer for. No stdin in either case.
 pr=""
-if [[ "${1:-}" == --pr ]]; then
-	pr="${2:-}"
-	if [[ $# -ne 2 || -z "$pr" ]]; then
-		usage
-		exit 2
-	fi
-elif [[ $# -gt 1 ]]; then
+review=""
+base=""
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		-h | --help)
+			usage
+			exit 0
+			;;
+		--pr | --review | --base)
+			value="${2:-}"
+			[[ -n "$value" && "$value" != -* ]] || {
+				usage
+				exit 2
+			}
+			case "$1" in
+				--pr) pr="$value" ;;
+				--review) review="$value" ;;
+				--base) base="$value" ;;
+			esac
+			shift 2
+			;;
+		-*)
+			usage
+			exit 2
+			;;
+		*)
+			break
+			;;
+	esac
+done
+
+# One mode at a time, and `--review' is the only one `--base' means anything to.
+[[ -n "$pr" && -n "$review" ]] && {
 	usage
 	exit 2
+}
+if [[ -n "$review" ]]; then
+	[[ -n "$base" ]] || die "--review needs --base <rev>"
+	[[ -d "$review" ]] || die "not a directory: $review"
+elif [[ -n "$base" ]]; then
+	die "--base belongs to --review"
 fi
 
 # The worktree the patch is of, when it is of one: its files are the new side of
 # every change, and what `o` in the pane opens.
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
-if [[ -z "$pr" ]]; then
+if [[ -z "$pr" && -z "$review" ]]; then
 	spool_dir="${TMPDIR:-/tmp}/nitpick"
 	mkdir -p "$spool_dir" || die "cannot make $spool_dir"
 
@@ -64,6 +91,9 @@ if [[ -z "$pr" ]]; then
 		[[ -r "$patch" ]] || die "cannot read $patch"
 		# Absolute: the daemon's working directory is not this shell's.
 		patch="$(realpath "$patch")"
+	elif [[ $# -gt 1 ]]; then
+		usage
+		exit 2
 	else
 		[[ -t 0 ]] && {
 			usage
@@ -81,6 +111,9 @@ if [[ -z "$pr" ]]; then
 			die "nothing on standard input"
 		}
 	fi
+elif [[ $# -gt 0 ]]; then
+	usage
+	exit 2
 fi
 
 # A path can hold a backslash or a quote, and the form below is built as text.
@@ -93,7 +126,10 @@ elisp_string() {
 # call to make.
 wt_emacs_daemon 0 || die "no Emacs daemon answering; start Emacs and pipe again"
 
-if [[ -n "$pr" ]]; then
+if [[ -n "$review" ]]; then
+	# Absolute, and the daemon's working directory is not this shell's.
+	form="(nitpick-tree $(elisp_string "$(realpath "$review")") $(elisp_string "$base"))"
+elif [[ -n "$pr" ]]; then
 	form="(nitpick-pr $(elisp_string "$pr"))"
 	# Bound where we were run, so a bare number and the clone `git pr' looks
 	# for resolve against this repository, not whatever buffer Emacs is on.
