@@ -280,6 +280,14 @@ in
         name = "review in nvim";
         command = "pr-review {{.RepoName}}#{{.PrNumber}}";
       }
+      # The Emacs half of `R`, from pkgs.nitpick-cli: the forge's diff opens at
+      # once, and the first file asked for checks the PR out - the worktree `d`
+      # and `R` already share. Needs the emacs module's daemon running.
+      {
+        key = "e";
+        name = "review in Emacs";
+        command = "nitpick --pr {{.RepoName}}#{{.PrNumber}}";
+      }
       {
         key = "b";
         name = "brief PR";

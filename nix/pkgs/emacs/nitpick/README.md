@@ -410,6 +410,17 @@ number for the repo at hand - and opens the forge's own diff of it in the pane.
 `gh pr diff <url> | nitpick` reads the same patch; what naming the pull request
 adds is the forge - the checkout below, and the comments a review is for.
 
+From a terminal that is `nitpick --pr`, which is what `e` in gh-dash runs:
+
+```sh
+nitpick --pr dlvhdr/gh-dash#447
+nitpick --pr https://github.com/dlvhdr/gh-dash/pull/447
+nitpick --pr 42
+```
+
+Same spellings, and a bare number means a pull request of the repository the
+command was run in - the shell's, not whatever buffer the daemon is sitting on.
+
 What a patch has no answer for is the files. `o` in the pane and `RET` on a
 hunk are the questions that need them, so they are what checks the PR out:
 `git pr`, which finds the clone the URL names, fetches `refs/pull/N/head` and

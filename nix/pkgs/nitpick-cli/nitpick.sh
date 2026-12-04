@@ -1,11 +1,11 @@
 # shellcheck shell=bash
 
-# nitpick - read a diff in Emacs' nitpick pane, the way `| diffnav` does.
+# nitpick - read a diff in Emacs' nitpick pane, as `| diffnav` does.
 #
 # Usage:
 #   git diff | nitpick
-#   gh pr diff 42 | nitpick
 #   nitpick <file.diff>
+#   nitpick --pr owner/repo#42
 #
 # Emacs cannot be piped into, so the diff is spooled to a file and the running
 # daemon is told to read it. One spool per repository: a second pipe refreshes
@@ -19,8 +19,9 @@ die() {
 usage() {
 	cat >&2 <<'EOF'
 usage:
-  git diff | nitpick        read the diff on standard input
-  nitpick <file.diff>       read a patch file
+  git diff | nitpick            read the diff on standard input
+  nitpick <file.diff>           read a patch file
+  nitpick --pr <pull request>   review one named by URL, owner/repo#N or number
 EOF
 }
 
@@ -36,39 +37,50 @@ case "${1:-}" in
 		;;
 esac
 
-[[ $# -gt 1 ]] && {
+# `--pr' reads the forge rather than a patch of ours: `nitpick-pr' fetches the
+# diff and checks the PR out when a file is asked for. No stdin either way.
+pr=""
+if [[ "${1:-}" == --pr ]]; then
+	pr="${2:-}"
+	if [[ $# -ne 2 || -z "$pr" ]]; then
+		usage
+		exit 2
+	fi
+elif [[ $# -gt 1 ]]; then
 	usage
 	exit 2
-}
+fi
 
 # The worktree the patch is of, when it is of one: its files are the new side of
 # every change, and what `o` in the pane opens.
 root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 
-spool_dir="${TMPDIR:-/tmp}/nitpick"
-mkdir -p "$spool_dir" || die "cannot make $spool_dir"
+if [[ -z "$pr" ]]; then
+	spool_dir="${TMPDIR:-/tmp}/nitpick"
+	mkdir -p "$spool_dir" || die "cannot make $spool_dir"
 
-if [[ $# -eq 1 ]]; then
-	patch="$1"
-	[[ -r "$patch" ]] || die "cannot read $patch"
-	# Absolute: the daemon's working directory is not this shell's.
-	patch="$(realpath "$patch")"
-else
-	[[ -t 0 ]] && {
-		usage
-		exit 2
-	}
-	# Named after the repository, so a second pipe refreshes its pane.
-	if [[ -n "$root" ]]; then
-		patch="$spool_dir/$(basename "$root").diff"
+	if [[ $# -eq 1 ]]; then
+		patch="$1"
+		[[ -r "$patch" ]] || die "cannot read $patch"
+		# Absolute: the daemon's working directory is not this shell's.
+		patch="$(realpath "$patch")"
 	else
-		patch="$spool_dir/stdin.diff"
+		[[ -t 0 ]] && {
+			usage
+			exit 2
+		}
+		# Named after the repository, so a second pipe refreshes its pane.
+		if [[ -n "$root" ]]; then
+			patch="$spool_dir/$(basename "$root").diff"
+		else
+			patch="$spool_dir/stdin.diff"
+		fi
+		cat >"$patch" || die "cannot write $patch"
+		[[ -s "$patch" ]] || {
+			rm -f "$patch"
+			die "nothing on standard input"
+		}
 	fi
-	cat >"$patch" || die "cannot write $patch"
-	[[ -s "$patch" ]] || {
-		rm -f "$patch"
-		die "nothing on standard input"
-	}
 fi
 
 # A path can hold a backslash or a quote, and the form below is built as text.
@@ -81,16 +93,26 @@ elisp_string() {
 # call to make.
 wt_emacs_daemon 0 || die "no Emacs daemon answering; start Emacs and pipe again"
 
-if [[ -n "$root" ]]; then
-	where="$(elisp_string "$root")"
+if [[ -n "$pr" ]]; then
+	form="(nitpick-pr $(elisp_string "$pr"))"
+	# Bound where we were run, so a bare number and the clone `git pr' looks
+	# for resolve against this repository, not whatever buffer Emacs is on.
+	if [[ -n "$root" ]]; then
+		form="(let ((default-directory $(elisp_string "$root"))) $form)"
+	fi
 else
-	where="nil"
+	if [[ -n "$root" ]]; then
+		where="$(elisp_string "$root")"
+	else
+		where="nil"
+	fi
+	form="(nitpick-patch $(elisp_string "$patch") $where)"
 fi
 
 # Raised as well as opened: the pipe was typed in a terminal and the review is
 # in Emacs. Nothing to raise when the daemon has no graphical frame.
 elisp="(progn
-  (nitpick-patch $(elisp_string "$patch") $where)
+  $form
   (when (display-graphic-p) (select-frame-set-input-focus (selected-frame)))
   t)"
 

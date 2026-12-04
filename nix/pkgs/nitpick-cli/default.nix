@@ -5,8 +5,8 @@
   git,
 }:
 
-# `git diff | nitpick` - the shell front end for `nitpick-patch`, the elisp of
-# which ships from nix/pkgs/emacs/nitpick.
+# `nitpick` - the shell front end for `nitpick-patch` and `nitpick-pr`,
+# which ship from nix/pkgs/emacs/nitpick.
 #
 # emacsclient resolves through the caller's PATH: pinning one here would put a
 # second Emacs in this closure (cf. zoxide in pr-tools).
@@ -26,7 +26,7 @@ writeShellApplication {
   text = builtins.readFile ./nitpick.sh;
 
   meta = {
-    description = "Read a diff on standard input in Emacs' nitpick pane";
+    description = "Read a diff or a pull request in Emacs' nitpick pane";
     homepage = "https://git.gutimore.net/gutimore/dotless";
     platforms = lib.platforms.unix;
   };
