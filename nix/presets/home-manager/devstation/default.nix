@@ -109,9 +109,9 @@ in
       # Speed up Emacs LSP: https://emacs-lsp.github.io/lsp-mode/page/performance/#use-plists-for-deserialization
       LSP_USE_PLISTS = lib.mkDefault "true";
 
-      # Gradle and Studio both read ANDROID_HOME; ANDROID_SDK_ROOT is the name
-      # the older tooling still looks for. The store path is read-only, so a
-      # project also needs `sdk.dir=$ANDROID_HOME' in its local.properties.
+      # AGP resolves the SDK from ANDROID_HOME when a project has no
+      # local.properties, so a fresh checkout builds with no per-project setup.
+      # ANDROID_SDK_ROOT is the name older tooling still looks for.
       ANDROID_HOME = lib.mkDefault "${pkgs.android-sdk}/libexec/android-sdk";
       ANDROID_SDK_ROOT = lib.mkDefault "${pkgs.android-sdk}/libexec/android-sdk";
       JAVA_HOME = lib.mkDefault pkgs.jdk.home;
@@ -436,6 +436,21 @@ in
 
     Install.WantedBy = [ "default.target" ];
   };
+
+  # AGP downloads its own aapt2 from Google Maven and that binary cannot start
+  # on NixOS. The override has to be a *Gradle* property: a line in
+  # local.properties is ignored, and nixpkgs' GRADLE_OPTS recipe does not work
+  # (NixOS/nixpkgs#402297). GRADLE_USER_HOME's gradle.properties outranks a
+  # project's own, so every build picks this up; `-P' on the command line still
+  # wins if a project needs a different aapt2.
+  home.file.".gradle/gradle.properties".text =
+    let
+      buildToolsVersion = lib.getVersion (lib.head pkgs.android-composition.build-tools);
+      sdk = "${pkgs.android-sdk}/libexec/android-sdk";
+    in
+    ''
+      android.aapt2FromMavenOverride=${sdk}/build-tools/${buildToolsVersion}/aapt2
+    '';
 
   # We put this here because it only makes sense on devstations
   programs.opencode.settings = {

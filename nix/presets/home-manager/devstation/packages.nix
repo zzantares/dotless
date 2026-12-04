@@ -36,7 +36,10 @@
       tree-sitter
       tea-dash
       tealdeer
-      toolchains.android
+      # lowPrio: the emulator bundles its own qemu-img, which collides with the
+      # general one in toolchains.ops. Everything else here is unique, so the
+      # ops build wins and the rest of the SDK is unaffected.
+      (lib.lowPrio toolchains.android)
       toolchains.kotlin
       toolchains.lean
       toolchains.lisp

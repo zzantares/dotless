@@ -386,21 +386,38 @@ in
 
   kotlin-lsp = final.callPackage ./../pkgs/kotlin-lsp { };
 
-  # Nix owns the SDK, so it is read-only: Studio cannot install into it, and a
-  # Gradle project needs `sdk.dir=$ANDROID_HOME' in its local.properties.
-  # Emulator, system images and NDK are off - each is multi-GB, and a plain
-  # Compose/Android target needs none of them. Flip them on when an app does.
-  android-sdk =
-    (final.androidenv.composeAndroidPackages {
+  android-avd = final.callPackage ./../pkgs/android-avd { };
+
+  # Nix owns the SDK, so it is read-only and Studio cannot install into it.
+  # NDK is off - it is multi-GB and only Kotlin/Native Android targets need it.
+  android-composition =
+    let
+      # The emulator is only usable when the guest ABI matches the host, so KVM
+      # (or HVF) can run the image instead of qemu emulating another ISA.
+      emulatorAbi = if final.stdenv.hostPlatform.isAarch64 then "arm64-v8a" else "x86_64";
+    in
+    final.androidenv.composeAndroidPackages {
       cmdLineToolsVersion = "latest";
       platformToolsVersion = "latest";
       buildToolsVersions = [ "latest" ];
-      platformVersions = [ "latest" ];
+      # `latest' (37.2) is what projects compile against, but it ships only the
+      # 16 KB page-size system images. 37.0 carries the ordinary google_apis
+      # one, so both are composed and the emulator boots the 37.0 image.
+      platformVersions = [
+        "37.0"
+        "latest"
+      ];
+      includeEmulator = true;
+      includeSystemImages = true;
+      # google_apis, not _playstore: a Play Store image refuses `adb root',
+      # which makes debugging a development build harder than it needs to be.
+      systemImageTypes = [ "google_apis" ];
+      abiVersions = [ emulatorAbi ];
       includeNDK = false;
-      includeEmulator = false;
-      includeSystemImages = false;
       includeSources = false;
-    }).androidsdk;
+    };
+
+  android-sdk = final.android-composition.androidsdk;
   cargo-warm = final.rust-batteries.warm;
 
   # Docs packed from the toolchains themselves, so the versions cannot drift
@@ -748,6 +765,7 @@ in
       name = "android-toolchain";
       paths = [
         final.android-sdk
+        final.android-avd
       ]
       ++ prev.lib.optionals prev.stdenv.hostPlatform.isLinux (
         with final;

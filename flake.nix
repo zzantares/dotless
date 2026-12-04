@@ -184,6 +184,7 @@
                 opencode
                 fonts
                 wallpapers
+                android-avd
                 kotlin-lsp
                 linear-cli
                 nitpick-cli
