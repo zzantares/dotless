@@ -1206,6 +1206,40 @@ stub can answer the three calls a tree needs."
          (node (car (nitpick-tree--build '((:file "nix/pkgs/a.el")) "/tmp/wt"))))
     (should (equal (plist-get node :path) "/tmp/wt/nix/pkgs"))))
 
+(ert-deftest nitpick-test-tree-build-rolls-counts-up-into-a-directory ()
+  "A directory carries what its whole subtree changed, at every depth."
+  (let* ((nitpick-tree-collapse-dirs nil)
+         (top (car (nitpick-tree--build
+                    '((:file "src/a.el" :added 3 :deleted 1)
+                      (:file "src/deep/b.el" :added 5 :deleted 2))
+                    "/tmp/wt")))
+         (deep (car (plist-get top :children))))
+    (should (equal (list (plist-get top :added) (plist-get top :deleted))
+                   '(8 3)))
+    (should (equal (list (plist-get deep :name)
+                         (plist-get deep :added) (plist-get deep :deleted))
+                   '("deep" 5 2)))))
+
+(ert-deftest nitpick-test-tree-build-rolls-counts-into-a-collapsed-directory ()
+  "The folded chain stands for the whole chain, so it counts for it."
+  (let* ((nitpick-tree-collapse-dirs t)
+         (node (car (nitpick-tree--build
+                     '((:file "nix/pkgs/a.el" :added 4 :deleted 6))
+                     "/tmp/wt"))))
+    (should (equal (list (plist-get node :name)
+                         (plist-get node :added) (plist-get node :deleted))
+                   '("nix/pkgs" 4 6)))))
+
+(ert-deftest nitpick-test-tree-build-counts-an-uncounted-file-as-nothing ()
+  "An untracked or binary file under a directory adds no lines to it."
+  (let* ((nitpick-tree-collapse-dirs nil)
+         (node (car (nitpick-tree--build
+                     '((:file "src/new.el" :status "?")
+                       (:file "src/logo.png" :status "M" :binary t))
+                     "/tmp/wt"))))
+    (should (equal (list (plist-get node :added) (plist-get node :deleted))
+                   '(0 0)))))
+
 ;;;; Changed-file tree: what a line says
 
 (ert-deftest nitpick-test-tree-label-omits-the-marker-of-a-modification ()
@@ -1237,10 +1271,16 @@ stub can answer the three calls a tree needs."
                   (nitpick-tree--label '(:name "logo.png" :status "M" :binary t)))
                  "logo.png bin")))
 
-(ert-deftest nitpick-test-tree-label-of-a-directory-is-its-name ()
-  "No counts on a directory: the files under it carry them."
+(ert-deftest nitpick-test-tree-label-of-a-directory-counts-its-subtree ()
+  "What a folded directory is hiding, so a collapsed pane still says it."
   (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "src" :dir t)))
+                  (nitpick-tree--label '(:name "src" :dir t :added 8 :deleted 44)))
+                 "src +8 -44")))
+
+(ert-deftest nitpick-test-tree-label-of-a-directory-with-nothing-counted ()
+  "A directory of untracked or binary files is its name alone."
+  (should (equal (substring-no-properties
+                  (nitpick-tree--label '(:name "src" :dir t :added 0 :deleted 0)))
                  "src")))
 
 (ert-deftest nitpick-test-tree-totals-add-up-the-counted-files ()

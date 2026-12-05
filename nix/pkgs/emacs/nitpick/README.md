@@ -163,6 +163,8 @@ What a line says:
   `git diff`, so the forge will not show it either - but a file you forgot to
   add is the one most worth seeing before you submit. Set
   `nitpick-tree-show-untracked` to nil for only what the forge sees.
+- A directory carries its whole subtree's counts, so a folded one still says
+  how much is under it and where the bulk of a review is.
 - A chain of directories holding nothing but each other is drawn as one line
   (`nix/pkgs/emacs`). treemacs does this for real directories through
   `treemacs-collapse-dirs`; an extension has to do its own, so this one has

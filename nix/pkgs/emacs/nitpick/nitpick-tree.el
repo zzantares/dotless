@@ -429,14 +429,37 @@ it."
                  :children children)))))
    nodes))
 
+(defun nitpick-tree--sum (nodes key)
+  "Return the sum of KEY over NODES, counting a node without one as nothing."
+  (apply #'+ (delq nil (mapcar (lambda (node) (plist-get node key)) nodes))))
+
+(defun nitpick-tree--roll-up (nodes)
+  "Return NODES with every directory carrying its subtree's line counts.
+Depth first, so a directory sums children that already hold their own
+subtree's counts.  What git will not count - an untracked or binary file -
+adds nothing, the way it adds nothing to the header's totals."
+  (mapcar
+   (lambda (node)
+     (if (not (plist-get node :dir))
+         node
+       (let ((children (nitpick-tree--roll-up (plist-get node :children))))
+         (list :name (plist-get node :name)
+               :path (plist-get node :path)
+               :dir t
+               :added (nitpick-tree--sum children :added)
+               :deleted (nitpick-tree--sum children :deleted)
+               :children children))))
+   nodes))
+
 (defun nitpick-tree--build (files root)
   "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
-  (nitpick-tree--collapse
-   (nitpick-tree--nodes
-    (mapcar (lambda (file)
-              (cons (split-string (plist-get file :file) "/" t) file))
-            files)
-    root)))
+  (nitpick-tree--roll-up
+   (nitpick-tree--collapse
+    (nitpick-tree--nodes
+     (mapcar (lambda (file)
+               (cons (split-string (plist-get file :file) "/" t) file))
+             files)
+     root))))
 
 ;;;; What a node looks like
 
@@ -468,7 +491,8 @@ a letter."
 (defun nitpick-tree--label (node)
   "Return the text drawn after NODE's icon."
   (if (plist-get node :dir)
-      (propertize (plist-get node :name) 'face 'treemacs-directory-face)
+      (concat (propertize (plist-get node :name) 'face 'treemacs-directory-face)
+              (nitpick-tree--counts node))
     (concat (propertize (plist-get node :name) 'face 'treemacs-file-face)
             (nitpick-tree--marker node)
             (nitpick-tree--counts node)
@@ -479,8 +503,8 @@ a letter."
 (defun nitpick-tree--totals (files)
   "Return (COUNT ADDED DELETED) over FILES."
   (list (length files)
-        (apply #'+ (delq nil (mapcar (lambda (f) (plist-get f :added)) files)))
-        (apply #'+ (delq nil (mapcar (lambda (f) (plist-get f :deleted)) files)))))
+        (nitpick-tree--sum files :added)
+        (nitpick-tree--sum files :deleted)))
 
 (defun nitpick-tree--header (revision totals &optional patch)
   "Return the pane's header line for REVISION and TOTALS.
