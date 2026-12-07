@@ -1061,7 +1061,7 @@ point over and magit's own keys take it from there."
 
 (defun nitpick-tree--follow ()
   "Reveal the node the point has moved onto, once per node.
-On `post-command-hook' in the pane, where the navigation keys are: revealing
+After every command in the pane, where the navigation keys are: revealing
 is a `goto-char' in a buffer already read, so there is nothing to debounce.
 A `user-error' is swallowed - a file whose diff cannot be shown must not
 break every keystroke in the pane."
@@ -1073,6 +1073,26 @@ break every keystroke in the pane."
         (when node
           (ignore-error user-error
             (nitpick-tree--reveal node)))))))
+
+(defconst nitpick-tree--hidden-depth -1
+  "Depth treemacs gives the invisible node a variadic extension hangs off.")
+
+(defun nitpick-tree--skip-hidden-parent ()
+  "Move the point off the node treemacs hides on the pane's first line.
+A variadic extension hangs its nodes off an invisible one at `point-min'.
+Treemacs' own motion skips it, evil's does not: `gg' lands on a line drawn
+as the first node, where TAB closes the whole pane instead of that node.
+
+A closed pane is that line and nothing else, so there the point stays."
+  (when (and (= (point) (point-min))
+             (eq (get-text-property (point) :depth) nitpick-tree--hidden-depth)
+             (< (line-end-position) (point-max)))
+    (forward-line 1)))
+
+(defun nitpick-tree--post-command ()
+  "What the pane does after every command: mind the point, then the diff."
+  (nitpick-tree--skip-hidden-parent)
+  (nitpick-tree--follow))
 
 (defun nitpick-tree-toggle-follow ()
   "Turn the diff that follows the point in the pane on or off.
@@ -1358,7 +1378,7 @@ the patch the pane was read from, or nil when git was."
                                (nitpick-tree--header revision stats patch))
                    ;; Buffer-local, and re-added on every render: the locals
                    ;; and the hooks both go when `treemacs-mode' restarts.
-                   (add-hook 'post-command-hook #'nitpick-tree--follow nil t)
+                   (add-hook 'post-command-hook #'nitpick-tree--post-command nil t)
                    (nitpick-tree-mode 1)))))
   "The treemacs definitions, held as data until treemacs is loaded.
 They are macro calls, so a build without treemacs in scope could not compile

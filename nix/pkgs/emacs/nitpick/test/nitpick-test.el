@@ -2316,6 +2316,43 @@ buffer of 300 characters."
          (nitpick-tree--reveal (lambda (&rest _) (error "Boom"))))
       (should-error (nitpick-tree--follow) :type 'error))))
 
+(defun nitpick-test--hidden-parent (&optional rest)
+  "Insert treemacs' invisible variadic parent, and REST after it."
+  (insert (propertize "Hidden node" :depth -1 'invisible t) (or rest ""))
+  (goto-char (point-min)))
+
+(ert-deftest nitpick-test-tree-skips-the-hidden-parent ()
+  "`gg' lands on it, drawn as the first node - and TAB there closes the pane."
+  (with-temp-buffer
+    (nitpick-test--hidden-parent "\n  a/b\n  c.el\n")
+    (nitpick-tree--skip-hidden-parent)
+    (should (= (line-number-at-pos) 2))))
+
+(ert-deftest nitpick-test-tree-stays-on-a-closed-panes-one-line ()
+  "The pane closed, that line is all there is: nothing else to stand on."
+  (with-temp-buffer
+    (nitpick-test--hidden-parent)
+    (nitpick-tree--skip-hidden-parent)
+    (should (= (point) (point-min)))))
+
+(ert-deftest nitpick-test-tree-leaves-a-point-on-a-real-node ()
+  "Only that one line is no place to be; every other point is the user's."
+  (with-temp-buffer
+    (insert "  a/b\n  c.el\n")
+    (goto-char (point-min))
+    (nitpick-tree--skip-hidden-parent)
+    (should (= (point) (point-min)))))
+
+(ert-deftest nitpick-test-tree-post-command-minds-the-point-first ()
+  "So the diff follows the node the point ends on, not the hidden parent."
+  (let ((followed nil))
+    (nitpick-test--with-stubs
+        ((nitpick-tree--follow (lambda () (setq followed (line-number-at-pos)))))
+      (with-temp-buffer
+        (nitpick-test--hidden-parent "\n  a/b\n")
+        (nitpick-tree--post-command)
+        (should (= followed 2))))))
+
 (ert-deftest nitpick-test-tree-toggle-follow-reveals-what-it-skipped ()
   "Turned on with the point already on a file, that file is what to show."
   (let ((nitpick-tree-follow nil)
