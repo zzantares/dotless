@@ -1114,6 +1114,23 @@ stub can answer the three calls a tree needs."
            ("diff --numstat" . ,(nitpick-test--nul "-\t-\tlogo.png"))))))
     (should (plist-get (car (nitpick-tree--changes "/tmp/wt" "HEAD")) :binary))))
 
+(defun nitpick-test--untracked-root (contents fn)
+  "Call FN with a worktree holding an untracked `new.el' of CONTENTS."
+  (let ((root (make-temp-file "nitpick-wt" t)))
+    (unwind-protect
+        (let ((coding-system-for-write 'no-conversion))
+          (with-temp-file (expand-file-name "new.el" root) (insert contents))
+          (funcall fn root))
+      (delete-directory root t))))
+
+(defun nitpick-test--untracked-entry (contents)
+  "Return the file plist of an untracked `new.el' holding CONTENTS."
+  (nitpick-test--untracked-root
+   contents
+   (lambda (root)
+     (let ((default-directory root))
+       (nitpick-tree--untracked-entry "new.el")))))
+
 (ert-deftest nitpick-test-tree-changes-appends-the-untracked-files ()
   "A file never added is absent from every diff, and still worth listing."
   (let ((nitpick-tree-show-untracked t))
@@ -1123,11 +1140,43 @@ stub can answer the three calls a tree needs."
            `(("diff --name-status" . ,(nitpick-test--nul "M" "a.el"))
              ("diff --numstat" . ,(nitpick-test--nul "3\t1\ta.el"))
              ("ls-files --others" . ,(nitpick-test--nul "new.el"))))))
-      (let ((files (nitpick-tree--changes "/tmp/wt" "HEAD")))
-        (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
-                       '("a.el" "new.el")))
-        (should (equal (plist-get (nth 1 files) :status) "?"))
-        (should-not (plist-get (nth 1 files) :added))))))
+      (nitpick-test--untracked-root
+       "one\ntwo\n"
+       (lambda (root)
+         (let ((files (nitpick-tree--changes root "HEAD")))
+           (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
+                          '("a.el" "new.el")))
+           (should (equal (plist-get (nth 1 files) :status) "?"))
+           ;; counted by the pane: git has no version of it to diff
+           (should (equal (plist-get (nth 1 files) :added) 2))))))))
+
+(ert-deftest nitpick-test-tree-untracked-entry-counts-every-line-as-added ()
+  "The whole file is new, so the whole file is what it adds."
+  (let ((entry (nitpick-test--untracked-entry "a\nb\nc\n")))
+    (should (equal (plist-get entry :status) "?"))
+    (should (equal (plist-get entry :added) 3))
+    (should-not (plist-get entry :binary))))
+
+(ert-deftest nitpick-test-tree-untracked-entry-counts-an-unterminated-line ()
+  "git counts a last line without a newline, and so does this."
+  (should (equal (plist-get (nitpick-test--untracked-entry "a\nb") :added) 2)))
+
+(ert-deftest nitpick-test-tree-untracked-entry-of-an-empty-file-adds-nothing ()
+  "Zero, which the label leaves off: the `?' already says the file is new."
+  (should (equal (plist-get (nitpick-test--untracked-entry "") :added) 0)))
+
+(ert-deftest nitpick-test-tree-untracked-entry-marks-a-binary-file ()
+  "A NUL in its head is git's rule; counting its bytes as lines says nothing."
+  (let ((entry (nitpick-test--untracked-entry "bits\0more\n")))
+    (should (plist-get entry :binary))
+    (should-not (plist-get entry :added))))
+
+(ert-deftest nitpick-test-tree-untracked-entry-tolerates-an-unreadable-file ()
+  "`git ls-files' lists dangling symlinks and files that are already gone."
+  (let ((entry (nitpick-tree--untracked-entry "/nitpick/does/not/exist.el")))
+    (should (equal (plist-get entry :status) "?"))
+    (should-not (plist-get entry :added))
+    (should-not (plist-get entry :binary))))
 
 (ert-deftest nitpick-test-tree-changes-can-leave-the-untracked-files-out ()
   "The option off means only what git diffs, which is what the forge shows."

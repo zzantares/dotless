@@ -159,9 +159,10 @@ What a line says:
 - A rename names where it came from: the marker says it moved, only the old
   path says what it was.
 - A binary file says `bin`. git diffs it without ever saying by how much.
-- An untracked file is listed with `?` and no counts. It is not part of
-  `git diff`, so the forge will not show it either - but a file you forgot to
-  add is the one most worth seeing before you submit. Set
+- An untracked file is listed with `?`, and its counts are the pane's own:
+  git has no version of it to diff, so every line of it is counted as added.
+  It is not part of `git diff`, so the forge will not show it either - but a
+  file you forgot to add is the one most worth seeing before you submit. Set
   `nitpick-tree-show-untracked` to nil for only what the forge sees.
 - A directory carries its whole subtree's counts, so a folded one still says
   how much is under it and where the bulk of a review is.

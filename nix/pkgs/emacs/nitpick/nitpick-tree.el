@@ -287,6 +287,42 @@ marking a rename."
                  "ls-files" "--others" "--exclude-standard" "-z")
                 "\0" t))
 
+(defconst nitpick-tree--binary-head 8000
+  "Bytes of a file read to decide whether it is binary.
+What git reads for the same decision.")
+
+(defun nitpick-tree--binary-p (file)
+  "Non-nil when FILE has a NUL byte in its head, which is git's rule too."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file nil 0 nitpick-tree--binary-head)
+    (and (search-forward "\0" nil t) t)))
+
+(defun nitpick-tree--line-count (file)
+  "Return the number of lines in FILE, an unterminated last line counted.
+Which is how git counts the lines a new file adds."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (count-lines (point-min) (point-max))))
+
+(defun nitpick-tree--untracked-entry (path)
+  "Return the file plist for untracked PATH, relative to `default-directory'.
+Every line of it is an added line, and the pane counts them itself: the file
+is in no diff, so git never says how long it is.  A binary one is counted as
+nothing and says `bin', the way a binary file in the diff does.
+
+A file that cannot be read is left uncounted rather than failing the pane -
+`git ls-files' listed it, and what it listed can be gone, a dangling symlink
+or another user's."
+  (condition-case nil
+      (let ((binary (nitpick-tree--binary-p path)))
+        (list :file path
+              :status "?"
+              :added (and (not binary) (nitpick-tree--line-count path))
+              :binary binary))
+    (file-error (list :file path :status "?"))))
+
 (defun nitpick-tree--changes (root revision)
   "Return a plist per file that differs between REVISION and ROOT's worktree.
 Each plist carries the repository-relative `:file', git's `:status' marker,
@@ -314,7 +350,7 @@ included, so the pane and diff-hl always agree on what is being compared."
             (nitpick-tree--git-output "diff" "--name-status" "-z" base)))))
     (append files
             (and nitpick-tree-show-untracked
-                 (mapcar (lambda (path) (list :file path :status "?"))
+                 (mapcar #'nitpick-tree--untracked-entry
                          (nitpick-tree--untracked))))))
 
 ;;;; Reading the diff out of a patch
@@ -436,8 +472,8 @@ it."
 (defun nitpick-tree--roll-up (nodes)
   "Return NODES with every directory carrying its subtree's line counts.
 Depth first, so a directory sums children that already hold their own
-subtree's counts.  What git will not count - an untracked or binary file -
-adds nothing, the way it adds nothing to the header's totals."
+subtree's counts.  What nothing counts - a binary file, one that could not
+be read - adds nothing, the way it adds nothing to the header's totals."
   (mapcar
    (lambda (node)
      (if (not (plist-get node :dir))
@@ -465,8 +501,8 @@ adds nothing, the way it adds nothing to the header's totals."
 
 (defun nitpick-tree--counts (node)
   "Return NODE's line counts as a string, empty when it has none.
-An untracked file has none, and a binary one says so instead: git diffs it
-without ever saying by how much."
+A binary file says so instead: git diffs it without ever saying by how much,
+and neither does the pane counting an untracked one."
   (let ((added (plist-get node :added))
         (deleted (plist-get node :deleted)))
     (if (plist-get node :binary)
