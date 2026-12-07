@@ -1352,20 +1352,45 @@ stub can answer the three calls a tree needs."
       (nitpick-tree-back)
       (should (eq (selected-window) pane-window)))))
 
-(ert-deftest nitpick-test-tree-back-without-a-pane-moves-left ()
-  "No pane to step back to, so `j' is the motion it is everywhere else."
-  (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree-buffer-name (buffer-name pane)))
-      (with-temp-buffer
-        (insert "ab")
-        (nitpick-tree-back)
-        (should (= (point) 2))))))
+(ert-deftest nitpick-test-tree-back-without-a-pane-runs-the-buffers-own-key ()
+  "No pane to step back to, so the key is the one the buffer itself binds."
+  (nitpick-test--with-windows (pane diff)
+    (let ((nitpick-tree-buffer-name (buffer-name pane))
+          (ran nil))
+      ;; On screen, not merely current: a keyboard macro runs its commands in
+      ;; the buffer of the selected window.
+      (set-window-buffer (selected-window) diff)
+      (with-current-buffer diff
+        (use-local-map (make-sparse-keymap))
+        (local-set-key "j" (lambda () (interactive) (setq ran t)))
+        (nitpick-tree-diff-mode 1)
+        (should (eq (key-binding "j") #'nitpick-tree-back)))
+      (execute-kbd-macro "j")
+      (should ran))))
+
+(ert-deftest nitpick-test-tree-unclaimed-binding-looks-past-the-mode ()
+  "What the key would be is the buffer's answer, not the review's own."
+  (with-temp-buffer
+    (use-local-map (make-sparse-keymap))
+    (local-set-key "j" #'ignore)
+    (nitpick-tree-diff-mode 1)
+    (should (eq (nitpick-tree--unclaimed-binding "j") #'ignore))))
 
 (ert-deftest nitpick-test-tree-claim-turns-the-mode-on ()
   "Every diff the pane reads gets the key, and gets it once."
   (nitpick-test--with-windows (diff)
     (should (eq (nitpick-tree--claim diff) diff))
     (should (buffer-local-value 'nitpick-tree-diff-mode diff))))
+
+(ert-deftest nitpick-test-tree-claim-normalizes-evil-keymaps ()
+  "Evil reads the mode's auxiliary map when it normalizes a buffer, and a
+mode turning on is not that: without it the diff keeps magit's `j'."
+  (nitpick-test--with-windows (diff)
+    (let ((normalized 0))
+      (nitpick-test--with-stubs
+          ((evil-normalize-keymaps (lambda (&optional _state) (cl-incf normalized))))
+        (nitpick-tree--claim diff)
+        (should (= normalized 1))))))
 
 (ert-deftest nitpick-test-tree-claim-tolerates-a-dead-buffer ()
   "A diff that was killed is not a reason for the pane to fail."

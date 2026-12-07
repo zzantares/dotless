@@ -56,7 +56,7 @@
 (declare-function magit-git-insert "magit-git" (&rest args))
 (declare-function magit-read-branch-or-commit "magit-git" (prompt &optional secondary-default exclude))
 (declare-function magit-find-file-noselect "magit-files" (rev file &optional no-restore-position volatile))
-(declare-function evil-backward-char "evil-commands" (&optional count crosslines noerror))
+(declare-function evil-normalize-keymaps "evil-core" (&optional state))
 (declare-function treemacs-node-at-point "treemacs-core-utils" ())
 (declare-function treemacs-expand-extension-node "treemacs-treelib" (&optional arg))
 (declare-function treemacs-icon-for-file "treemacs-icons" (file))
@@ -1125,23 +1125,10 @@ because treemacs' evil state enables motion state, which binds every plain
 letter to `undefined'."
   :lighter nil
   :keymap nitpick-tree-mode-map
-  :group 'nitpick)
-
-(defun nitpick-tree-back ()
-  "Select the pane again, from the diff it handed the point to.
-The step back out of `l', which stepped in: in the pane's diff `j' is the
-pane, the way it is in diffnav, so a review walks between the two with one
-pair of keys.  `C-w' does it too, and does it from anywhere.
-
-With no pane on screen the point moves left, which is what `j' is in every
-other buffer."
-  (interactive)
-  (let ((window (nitpick-tree--window)))
-    (if window
-        (select-window window)
-      (call-interactively (if (fboundp 'evil-backward-char)
-                              #'evil-backward-char
-                            #'backward-char)))))
+  :group 'nitpick
+  ;; As in `nitpick-tree-diff-mode': evil reads the map on its next normalize,
+  ;; and a mode turning on is not one.
+  (when (fboundp 'evil-normalize-keymaps) (evil-normalize-keymaps)))
 
 (defvar nitpick-tree-diff-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1164,7 +1151,39 @@ map on this mode, the way `nitpick-tree-mode' needs one: magit's state binds
 every plain letter itself."
   :lighter nil
   :keymap nitpick-tree-diff-mode-map
-  :group 'nitpick)
+  :group 'nitpick
+  ;; Evil installs a minor mode's maps when it normalizes a buffer, which it
+  ;; does on state changes, not on a mode turning on.  The diff is claimed in
+  ;; a state it is already in, so without this `j' there stays magit's.
+  (when (fboundp 'evil-normalize-keymaps) (evil-normalize-keymaps)))
+
+(defun nitpick-tree--unclaimed-binding (keys)
+  "Return what KEYS run in this buffer with no review claiming it.
+Both of the mode's maps - its own and the auxiliary one evil hangs on it -
+are keyed by the mode variable, so binding it away is what asks the buffer
+the question without them."
+  (let ((nitpick-tree-diff-mode nil))
+    (key-binding keys t)))
+
+(defun nitpick-tree-back ()
+  "Select the pane again, from the diff it handed the point to.
+The step back out of `l', which stepped in: in the pane's diff `j' is the
+pane, the way it is in diffnav, so a review walks between the two with one
+pair of keys.  `C-w' does it too, and does it from anywhere.
+
+With no pane on screen the key does what it does in this buffer with no
+review on it: a diff the pane no longer drives is magit's own, and the
+keys that read it are magit's."
+  (interactive)
+  (let ((window (nitpick-tree--window)))
+    (if window
+        (select-window window)
+      (let ((command (nitpick-tree--unclaimed-binding (this-command-keys-vector))))
+        (when (commandp command)
+          ;; Motions read `this-command' - `line-move' keeps its goal column
+          ;; under it - so the fallback has to run as itself.
+          (setq this-command command)
+          (call-interactively command))))))
 
 (defun nitpick-tree--suspended-args ()
   "Return the `nitpick-tree' arguments of the review left off screen, or nil.
