@@ -55,6 +55,7 @@ let
   # so they need no fallback. Anything else must declare one.
   stateless = [
     "claude-code"
+    "codex"
     "emacs"
     "gh-dash"
     "herdr"

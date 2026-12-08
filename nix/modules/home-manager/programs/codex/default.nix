@@ -1,5 +1,6 @@
 {
   inputs,
+  config,
   lib,
   pkgs,
   ...
@@ -9,8 +10,19 @@ let
   # Shared, harness-agnostic agent knowledge - the same skills, rules, and MCP
   # server Claude Code uses. See ../agentic/knowledge.nix.
   knowledge = import ../agentic/knowledge.nix { inherit pkgs inputs lib; };
+
+  # Same path home-manager's codex module writes, so the hook edits the file
+  # codex actually reads.
+  configDir =
+    if config.home.preferXdgDirectories then
+      "${config.xdg.configHome}/codex"
+    else
+      "${config.home.homeDirectory}/.codex";
 in
 {
+  # Brings the `dotless.appearance` options this module sets.
+  imports = [ ./../../appearance ];
+
   programs.codex = {
     enable = lib.mkDefault true;
     package = lib.mkDefault pkgs.codex;
@@ -163,4 +175,32 @@ in
       };
     };
   };
+
+  dotless.appearance.path = [ pkgs.toml-cli ];
+
+  # Codex's syntax highlighting, which has no light variant. Its other colours
+  # follow the terminal background it probes at startup, and tmux answers that
+  # from a cache taken at attach, so a switch leaves it stale. Left undeclared
+  # so activation cannot overwrite it.
+  dotless.appearance.hooks.codex = ''
+    config=${lib.escapeShellArg "${configDir}/config.toml"}
+    [ -f "$config" ] || exit 0
+
+    if [ "$mode" = light ]; then
+      theme=solarized-light
+    else
+      theme=base16-ocean-dark
+    fi
+
+    # Not `[ ... ] && exit 0`: a false test is the whole hook's exit status
+    # under errexit. `toml get` exits non-zero on a key codex has not written.
+    if [ "$(toml get --raw "$config" tui.theme 2>/dev/null || true)" = "$theme" ]; then
+      exit 0
+    fi
+
+    # Through a temporary, and never in place: codex rewrites this file itself.
+    tmp=$(mktemp "$config.XXXXXX")
+    toml set "$config" tui.theme "$theme" >"$tmp"
+    mv "$tmp" "$config"
+  '';
 }

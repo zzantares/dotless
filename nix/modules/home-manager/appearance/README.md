@@ -74,15 +74,17 @@ runs the switch as it loads, so the daemon is corrected at login.
 Only the third needs configuration.
 
 - Reads the portal: Zed, WezTerm, GTK applications, Doom Emacs at startup.
-- Asks the terminal for its background color: bat, delta, lazygit. They follow
-  for free, because the Alacritty hook changed that answer.
+- Asks the terminal for its background color: bat, delta, lazygit, Codex's
+  chrome. They follow for free outside tmux, because the Alacritty hook changed
+  that answer. Inside tmux the answer is tmux's own, cached when the client
+  attached, so a switch leaves it stale until the next attach.
 - Needs a hook: everything else.
 
 ## The option
 
 `dotless.appearance` is a shared slot. Several modules assign to it and the
 module system merges those assignments into one value, so the module itself
-names no program. It reads ten entries today.
+names no program. It reads eleven entries today.
 
 | Option | What it holds |
 | --- | --- |
@@ -142,7 +144,7 @@ and the hook undo each other.
 | The program's own include | Alacritty (`general.import`), tmux (`source-file`) |
 | An environment variable names it | fzf, opencode, gh-dash |
 | `-dark` and `-light` ship, the hook writes the real name | diffnav |
-| Already writable, rewrite one key | herdr, claude-code |
+| Already writable, rewrite one key | herdr, claude-code, codex |
 | No file, message the running program | NeoVim over its socket, Emacs over emacsclient |
 
 ## Where switching is off
@@ -162,5 +164,5 @@ reports no error for a file that is not there.
 ## Repaint or next run
 
 Alacritty, tmux, NeoVim and Emacs repaint while you work. diffnav, opencode,
-gh-dash, herdr and claude-code read their configuration once at startup, so
-they change on their next run. No work is lost either way.
+gh-dash, herdr, codex and claude-code read their configuration once at startup,
+so they change on their next run. No work is lost either way.
