@@ -50,14 +50,17 @@ let
     builtins.readFile (userLayer + "/packages.el")
     + lib.optionalString (cfg.extraPackages != "") "\n${cfg.extraPackages}";
 
-  # The module's own config.el is a load list, so dropping a part from the Nix
-  # option drops the file from the sequence - no elisp conditionals.
-  moduleConfigText = ''
-    ;;; config/dotless/config.el -*- lexical-binding: t; -*-
-    ;; Generated from dotless.editors.doom.parts.
-
-  ''
-  + lib.concatMapStrings (p: "(load! \"parts/${p}\")\n") cfg.parts;
+  # The module's own config.el is a checked-in load list: order is an elisp
+  # concern, so Nix only places the files. identity.el is the one part Nix
+  # writes, from the profile, so it is not on disk here.
+  moduleConfig = bundled + "/modules/config/dotless/config.el";
+  shippedParts = map (lib.removeSuffix ".el") (
+    lib.attrNames (
+      lib.filterAttrs (n: ty: ty == "regular" && lib.hasSuffix ".el" n) (
+        builtins.readDir (bundled + "/${partsDir}")
+      )
+    )
+  );
 
   # Every path dotless owns under doom-user-dir, as published path → file attrs.
   # Consumer-overridden paths drop out, leaving the live symlink as sole owner.
@@ -65,7 +68,7 @@ let
     "init.el".text = initText;
     "config.el".text = configText;
     "packages.el".text = packagesText;
-    "modules/config/dotless/config.el".text = moduleConfigText;
+    "modules/config/dotless/config.el".source = moduleConfig;
     "modules/config/dotless/packages.el".source = bundled + "/modules/config/dotless/packages.el";
     "modules/config/dotless/lisp/ztd.el".source = bundled + "/modules/config/dotless/lisp/ztd.el";
     "modules/config/dotless/lisp/zutil.el".source = bundled + "/modules/config/dotless/lisp/zutil.el";
@@ -80,7 +83,7 @@ let
     map (p: {
       name = "${partsDir}/${p}.el";
       value.source = bundled + "/${partsDir}/${p}.el";
-    }) (lib.filter (p: p != "identity") cfg.parts)
+    }) shippedParts
   )
   // lib.listToAttrs (
     map (t: {
@@ -202,72 +205,6 @@ in
       ];
     };
 
-    parts = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      description = ''
-        Chunks of dotless's Doom config to load, in order. Each name is a file
-        under modules/config/dotless/parts. Drop a name to drop that chunk.
-      '';
-      default = [
-        "identity"
-        "locale"
-        "lisp"
-        "fonts"
-        "theme"
-        "line-numbers"
-        "org-paths"
-        "auth"
-        "spell"
-        "editing"
-        "world-clock"
-        "incremental"
-        "notmuch"
-        "org-mime"
-        "evil"
-        "vertico"
-        "dired"
-        "flycheck"
-        "treemacs"
-        "projectile"
-        "workspaces"
-        "forge"
-        "magit"
-        "smerge"
-        "code-review"
-        "so-long"
-        "magit-hooks"
-        "gptel-magit"
-        "ui-misc"
-        "eww-org"
-        "org"
-        "org-keys"
-        "markdown"
-        "cc"
-        "apheleia"
-        "spell-fu"
-        "sql"
-        "haskell"
-        "keys-global"
-        "drag-stuff"
-        "pdf"
-        "lsp"
-        "auto-mode"
-        "sly"
-        "lispy"
-        "clojure"
-        "emmet"
-        "compile"
-        "ghostel"
-        "gptel"
-        "claude-code-ide"
-        "linear"
-        "frames"
-        "nitpick"
-        "forge-worktree"
-        "kiwix"
-      ];
-    };
-
     themes = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       description = "Theme files to place in doom-user-dir/themes.";
@@ -328,12 +265,14 @@ in
           emacsclient --eval "(dotless/apply-appearance \"$mode\")" >/dev/null 2>&1 || true
         '';
 
+        # A part with no (load! ...) line ships and never runs, with no other
+        # signal. The reverse - a line naming no file - is `load!' own error.
         assertions = [
           {
-            assertion = lib.all (p: builtins.pathExists (bundled + "/${partsDir}/${p}.el")) (
-              lib.filter (p: p != "identity") cfg.parts
-            );
-            message = "dotless.editors.doom.parts names a chunk dotless does not ship.";
+            assertion = lib.all (
+              p: lib.hasInfix "(load! \"parts/${p}\")" (builtins.readFile moduleConfig)
+            ) shippedParts;
+            message = "dotless ships a Doom part that config/dotless/config.el never loads.";
           }
         ];
 

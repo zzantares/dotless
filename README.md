@@ -405,15 +405,14 @@ dotless.editors.zed.keymap = lib.mkAfter [
 
 The `doom` module ships dotless's Doom config into `doom-user-dir` as individual
 files, so the directory stays writable (Emacs owns `<login>-custom.el` there).
-Compose it instead of forking it:
+The config is split into `parts/`, loaded by a list in the module's own
+`config.el`; both are elisp, so Nix only places them. Compose it instead of
+forking it:
 
 ```nix
 dotless.editors.doom = {
   # init.el's doom! form, as a flat list
   modules = lib.mkForce (lib.filter (m: m != "zen") options.dotless.editors.doom.modules.default);
-
-  # chunks of dotless's config.el, loaded in this order
-  parts = lib.mkForce (lib.filter (p: p != "notmuch") options.dotless.editors.doom.parts.default);
 
   # elisp appended to config.el, which loads after every part
   extraConfig = "(setopt doom-theme 'modus-vivendi)";

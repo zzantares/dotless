@@ -26,9 +26,9 @@ let
 
   files = home.config.xdg.configFile;
   init = files."doom/init.el".text;
-  loadList = files."doom/modules/config/dotless/config.el".text;
+  loadList = builtins.readFile files."doom/modules/config/dotless/config.el".source;
 
-  # The parts that own terminal behaviour. A rename that misses the Nix list
+  # The parts that own terminal behaviour. A rename that misses the load list
   # would leave the part unloaded with no other signal.
   wantParts = [
     "compile"
