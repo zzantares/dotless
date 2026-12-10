@@ -41,7 +41,12 @@
         (kbd "f") #'nitpick-tree-toggle-follow
         (kbd "N") #'nitpick-tree-toggle-narrow
         (kbd "r") #'nitpick-tree-refresh
-        (kbd "q") #'nitpick-tree-close))
+        (kbd "q") #'nitpick-tree-close
+        ;; `<' and `>' resize treemacs' own tree, `w' is a motion in treemacs
+        ;; state. In the pane all three are its width.
+        (kbd ">") #'nitpick-tree-increase-width
+        (kbd "<") #'nitpick-tree-decrease-width
+        (kbd "w") #'nitpick-tree-fit-width))
     ;; The other half of that pair: `l' in the pane steps into the diff, `j'
     ;; in the diff steps back. Magit's own evil state binds `j' itself, so
     ;; the mode map needs an auxiliary one for evil to read first.

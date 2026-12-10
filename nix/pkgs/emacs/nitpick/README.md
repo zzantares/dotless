@@ -27,6 +27,8 @@ today; the public names are backend-neutral (see dotless #99).
 | `nitpick-tree-visit-diff` | Reveal the line at point in the diff (`d` in the pane) |
 | `nitpick-tree-toggle-follow` | Stop or resume the diff following the point (`f` in the pane) |
 | `nitpick-tree-toggle-narrow` | Narrow the diff to the line at point, or widen it (`N` in the pane) |
+| `nitpick-tree-fit-width` | Fit the pane to the longest line it draws (`w` in the pane) |
+| `nitpick-tree-increase-width` | Widen the pane (`>` in the pane), `<` narrows it |
 | `nitpick-diff-buffer-file` | The same diff for the file being visited, from anywhere |
 | `nitpick-visit` | Open the file at point as the version the line belongs to (`RET`) |
 | `nitpick-visit-other` | Open it as the other version (`S-RET`) |
@@ -121,6 +123,20 @@ you are in, and `C-u` always asks for a new review.
 Opening takes the frame and `q` gives it back, the way magit's status buffer
 does - the pane and its diff want the frame to themselves. `nitpick-tree-full-frame`
 turns that off.
+
+The pane is resizable, which a treemacs buffer is not: `treemacs-mode` locks
+its windows at `treemacs-width`, and a review is read by the length of its
+names, so the pane unlocks itself. `w` fits it to the longest line it draws,
+capped at half the frame; `>` and `<` resize it by
+`nitpick-tree-width-increment`, with a numeric prefix as a multiplier; and the
+mouse and `C-x }` work on it like any other window. treemacs' own width keys
+cannot do this - they resize `treemacs-get-local-window`, which is the file
+tree, not the pane.
+
+A width given by hand sticks: it is what the pane comes back at, through
+every refresh and every later review, because a reused window is resized to
+the width the display asked for. `nitpick-tree-width` is the width to open at
+before anything is resized, and nil follows `treemacs-width`.
 
 The revision is the one this worktree last picked, through
 `nitpick-diff-hl-set-base` or through checking out a PR's worktree, and failing
@@ -308,7 +324,10 @@ an auxiliary map for the key to be seen at all:
     (kbd "O") #'nitpick-tree-visit-other
     (kbd "f") #'nitpick-tree-toggle-follow
     (kbd "N") #'nitpick-tree-toggle-narrow
-    (kbd "r") #'nitpick-tree-refresh))
+    (kbd "r") #'nitpick-tree-refresh
+    (kbd ">") #'nitpick-tree-increase-width
+    (kbd "<") #'nitpick-tree-decrease-width
+    (kbd "w") #'nitpick-tree-fit-width))
 ```
 
 `o` is treemacs' prefix for opening a node in a split. Here the other window

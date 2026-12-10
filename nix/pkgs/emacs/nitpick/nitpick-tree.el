@@ -166,6 +166,19 @@ reading a review is one RET per file.  Needs `diff-hl-mode' in that buffer."
   :type 'boolean
   :group 'nitpick)
 
+(defcustom nitpick-tree-width nil
+  "Columns the pane opens at, or nil for `treemacs-width'.
+A resize done in the pane outlives it either way: the width it was last given
+is the width it comes back at."
+  :type '(choice (const :tag "Follow treemacs" nil) integer)
+  :group 'nitpick)
+
+(defcustom nitpick-tree-width-increment 5
+  "Columns `>' widens the pane by, and `<' narrows it by.
+A numeric prefix argument is a multiplier, as it is in treemacs."
+  :type 'integer
+  :group 'nitpick)
+
 (defface nitpick-tree-insertions '((t :inherit diff-added))
   "Face for a file's added-line count."
   :group 'nitpick)
@@ -1092,6 +1105,7 @@ A closed pane is that line and nothing else, so there the point stays."
 (defun nitpick-tree--post-command ()
   "What the pane does after every command: mind the point, then the diff."
   (nitpick-tree--skip-hidden-parent)
+  (nitpick-tree--remember-width)
   (nitpick-tree--follow))
 
 (defun nitpick-tree-toggle-follow ()
@@ -1169,6 +1183,11 @@ treemacs' prefix argument for a directory."
     ;; `q' is `treemacs-quit', which buries the pane and leaves the painting
     ;; on: the two ways of closing should not differ.
     (define-key map "q" #'nitpick-tree-close)
+    ;; treemacs' own width keys are dead here: they resize
+    ;; `treemacs-get-local-window', which is the file tree, not this pane.
+    (define-key map ">" #'nitpick-tree-increase-width)
+    (define-key map "<" #'nitpick-tree-decrease-width)
+    (define-key map "w" #'nitpick-tree-fit-width)
     map)
   "Keymap of the changed-file pane, on top of `treemacs-mode-map'.")
 
@@ -1374,11 +1393,17 @@ the patch the pane was read from, or nil when git was."
                                nitpick-tree--patch patch
                                nitpick-tree--followed nil
                                treemacs-space-between-root-nodes nil
+                               ;; `treemacs-mode' locks its buffers at
+                               ;; `treemacs-width'.  A review pane is read by
+                               ;; the length of its names, so it is resized.
+                               window-size-fixed nil
                                header-line-format
                                (nitpick-tree--header revision stats patch))
                    ;; Buffer-local, and re-added on every render: the locals
                    ;; and the hooks both go when `treemacs-mode' restarts.
                    (add-hook 'post-command-hook #'nitpick-tree--post-command nil t)
+                   (add-hook 'window-configuration-change-hook
+                             #'nitpick-tree--remember-width nil t)
                    (nitpick-tree-mode 1)))))
   "The treemacs definitions, held as data until treemacs is loaded.
 They are macro calls, so a build without treemacs in scope could not compile
@@ -1454,6 +1479,74 @@ own review rather than this one back."
     (nitpick-tree--release untracked)
     (nitpick-tree--give-frame-back)))
 
+(defvar nitpick-tree--width nil
+  "Total width the pane was last given, or nil for `nitpick-tree-width'.
+Not a buffer-local: every render restarts `treemacs-mode', which wipes them.")
+
+(defun nitpick-tree--wanted-width ()
+  "Columns to display the pane at: the last resize, or the option."
+  (or nitpick-tree--width
+      nitpick-tree-width
+      (if (boundp 'treemacs-width) treemacs-width 40)))
+
+(defun nitpick-tree--remember-width ()
+  "Record the pane's width, so the next display keeps it.
+A refresh re-displays the pane, and a reused window is resized to the width
+asked for - so a resize that is not recorded lasts until the next `r'."
+  (let ((window (nitpick-tree--window)))
+    (when window
+      (setq nitpick-tree--width (window-total-width window)))))
+
+(defun nitpick-tree--resize (delta)
+  "Widen the pane by DELTA columns, or narrow it by -DELTA.
+`window-size-fixed' is bound off the way treemacs' own resizing binds it: the
+pane leaves it off, a render that has not reached `:and-do' yet has not."
+  (let ((window (or (nitpick-tree--window)
+                    (user-error "No review pane on this frame"))))
+    (with-selected-window window
+      (let ((window-size-fixed nil))
+        (window-resize window delta t)))
+    (nitpick-tree--remember-width)))
+
+(defun nitpick-tree-increase-width (&optional arg)
+  "Widen the pane by `nitpick-tree-width-increment', ARG times."
+  (interactive "p")
+  (nitpick-tree--resize (* (or arg 1) nitpick-tree-width-increment)))
+
+(defun nitpick-tree-decrease-width (&optional arg)
+  "Narrow the pane by `nitpick-tree-width-increment', ARG times."
+  (interactive "p")
+  (nitpick-tree--resize (- (* (or arg 1) nitpick-tree-width-increment))))
+
+(defun nitpick-tree--content-width (window)
+  "Columns the longest line in WINDOW's buffer needs, icons and all.
+Measured off the text rather than off the window: `truncate-lines' is on in
+the pane, so what it displays is already cut to the width being asked about."
+  (let ((pixels 0)
+        (char (frame-char-width (window-frame window))))
+    (with-current-buffer (window-buffer window)
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (setq pixels (max pixels
+                            (string-pixel-width
+                             (buffer-substring (line-beginning-position)
+                                               (line-end-position)))))
+          (forward-line 1))))
+    (ceiling pixels char)))
+
+(defun nitpick-tree-fit-width ()
+  "Fit the pane to the longest line it draws, so no name is cut off.
+Half the frame is the cap: the diff beside it is the half being read."
+  (interactive)
+  (let* ((window (or (nitpick-tree--window)
+                     (user-error "No review pane on this frame")))
+         (chrome (- (window-total-width window) (window-body-width window)))
+         (wanted (max window-safe-min-width
+                      (min (+ (nitpick-tree--content-width window) chrome 1)
+                           (/ (frame-width (window-frame window)) 2)))))
+    (nitpick-tree--resize (- wanted (window-total-width window)))))
+
 (defun nitpick-tree--display (buffer)
   "Show BUFFER in a side window on treemacs' own side, and return the window.
 Slot 1, so the pane sits alongside a treemacs tree in slot 0 rather than
@@ -1462,7 +1555,7 @@ replacing it."
    buffer
    `((side . ,(if (boundp 'treemacs-position) treemacs-position 'left))
      (slot . 1)
-     (window-width . ,(if (boundp 'treemacs-width) treemacs-width 40))
+     (window-width . ,(nitpick-tree--wanted-width))
      (dedicated . t))))
 
 ;;;###autoload

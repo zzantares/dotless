@@ -2420,6 +2420,77 @@ buffer of 300 characters."
   (should (eq (lookup-key nitpick-tree-mode-map "f")
               #'nitpick-tree-toggle-follow)))
 
+;;;; Changed-file tree: the pane's width
+
+(defmacro nitpick-test--with-pane-window (&rest body)
+  "Run BODY with the pane's buffer in a side window, as a review has it."
+  (declare (indent 0))
+  `(nitpick-test--with-windows ()
+     (let ((buffer (get-buffer-create nitpick-tree-buffer-name))
+           (nitpick-tree--width nil))
+       (unwind-protect
+           (let ((window (nitpick-tree--display buffer))) ,@body)
+         (kill-buffer buffer)))))
+
+(ert-deftest nitpick-test-tree-pane-binds-the-width-keys ()
+  "treemacs' own `<', `>' and `w' resize the file tree, not the pane."
+  (should (eq (lookup-key nitpick-tree-mode-map ">") #'nitpick-tree-increase-width))
+  (should (eq (lookup-key nitpick-tree-mode-map "<") #'nitpick-tree-decrease-width))
+  (should (eq (lookup-key nitpick-tree-mode-map "w") #'nitpick-tree-fit-width)))
+
+(ert-deftest nitpick-test-tree-pane-width-prefers-the-last-resize ()
+  "A width asked for by hand outranks both the option and treemacs'."
+  (let ((nitpick-tree-width 50))
+    (let ((nitpick-tree--width 62)) (should (= (nitpick-tree--wanted-width) 62)))
+    (let ((nitpick-tree--width nil)) (should (= (nitpick-tree--wanted-width) 50)))))
+
+(ert-deftest nitpick-test-tree-pane-resize-records-what-it-did ()
+  "Nothing records a resize for us, and the next display needs the number."
+  (nitpick-test--with-pane-window
+    (let ((before (window-total-width window)))
+      (nitpick-tree--resize -8)
+      (should (= (window-total-width window) (- before 8)))
+      (should (= nitpick-tree--width (- before 8))))))
+
+(ert-deftest nitpick-test-tree-pane-resize-beats-a-locked-width ()
+  "`treemacs-mode' locks the width on every render; a resize may not fail."
+  (nitpick-test--with-pane-window
+    (with-current-buffer buffer (setq window-size-fixed 'width))
+    (let ((before (window-total-width window)))
+      (nitpick-tree--resize -6)
+      (should (= (window-total-width window) (- before 6))))))
+
+(ert-deftest nitpick-test-tree-pane-keeps-its-width-when-re-displayed ()
+  "A refresh re-displays the pane, and a reused window is resized again."
+  (nitpick-test--with-pane-window
+    (nitpick-tree--resize -9)
+    (let ((resized (window-total-width window)))
+      (should (eq (nitpick-tree--display buffer) window))
+      (should (= (window-total-width window) resized)))))
+
+(ert-deftest nitpick-test-tree-pane-fit-width-takes-the-longest-line ()
+  "What `w' is for: a name and its counts that run past the pane's edge."
+  (nitpick-test--with-pane-window
+    (with-current-buffer buffer
+      (erase-buffer)
+      (insert "a short line\n" (make-string 24 ?x) "\n"))
+    (should (= (nitpick-tree--content-width window) 24))
+    (nitpick-tree-fit-width)
+    (should (= (window-body-width window) 25))))
+
+(ert-deftest nitpick-test-tree-pane-fit-width-stops-at-half-the-frame ()
+  "The diff beside it is the half being read; a long path cannot take it."
+  (nitpick-test--with-pane-window
+    (with-current-buffer buffer
+      (erase-buffer)
+      (insert (make-string 400 ?x) "\n"))
+    (nitpick-tree-fit-width)
+    (should (= (window-total-width window) (/ (frame-width) 2)))))
+
+(ert-deftest nitpick-test-tree-pane-resize-without-a-pane-is-an-error ()
+  "The commands are the pane's own; elsewhere they have nothing to resize."
+  (should-error (nitpick-tree--resize 5) :type 'user-error))
+
 (ert-deftest nitpick-test-tree-takes-the-frame-and-gives-it-back ()
   "A review is a mode of its own; the layout it replaced is not lost."
   (nitpick-test--with-windows (one two)
