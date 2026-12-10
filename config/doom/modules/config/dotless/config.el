@@ -10,6 +10,7 @@
 (load! "parts/line-numbers")
 (load! "parts/org-paths")
 (load! "parts/auth")
+(load! "parts/epa")
 (load! "parts/spell")
 (load! "parts/editing")
 (load! "parts/world-clock")
