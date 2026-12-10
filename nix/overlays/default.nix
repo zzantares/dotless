@@ -750,7 +750,10 @@ in
       name = "kotlin-toolchain";
       paths = with final; [
         detekt
-        gradle
+        # gradle_9, not `gradle': that alias is still 8.14.7, and AGP 9 - the
+        # only line that compiles against SDK 37 - refuses anything below
+        # Gradle 9.6.0.
+        gradle_9
         jdk
         kotlin
         ktlint
