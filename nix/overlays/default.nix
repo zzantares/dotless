@@ -7,6 +7,31 @@ let
 
   hsLib = final.haskell.lib.compose;
 
+  # Both Zed binary names on PATH. nixpkgs' build installs `zeditor', the zed
+  # flake's installs `zed', and people reach for either. Linked over the built
+  # store path rather than renamed in the derivation, so it costs no rebuild,
+  # and fails loudly if upstream ever ships neither.
+  withBothZedNames =
+    upstream:
+    final.symlinkJoin {
+      name = "zed-editor-${upstream.version}";
+      paths = [ upstream ];
+      postBuild = ''
+        if [ -e "$out/bin/zed" ] && [ ! -e "$out/bin/zeditor" ]; then
+          ln -s zed "$out/bin/zeditor"
+        elif [ -e "$out/bin/zeditor" ] && [ ! -e "$out/bin/zed" ]; then
+          ln -s zeditor "$out/bin/zed"
+        elif [ ! -e "$out/bin/zed" ]; then
+          echo "zed-editor: no bin/zed or bin/zeditor - upstream renamed it" >&2
+          exit 1
+        fi
+      '';
+      inherit (upstream) version;
+      meta = upstream.meta // {
+        mainProgram = "zed";
+      };
+    };
+
   # nixpkgs generates its Haskell set from a Hackage snapshot pinned in
   # pkgs/data/misc/hackage/pin.json, months behind Hackage, so a recent
   # release is absent from every compiler's set. Overridden for this set
@@ -705,46 +730,34 @@ in
   # Source tree, not a derivation; consumed as a store path.
   claude-plugins-official = inputs.claude-plugins-official;
 
+  # nixpkgs' build is the stable release channel (`channel = "stable"', stable
+  # bundle) and comes prebuilt. The zed flake's own build hardcodes nightly -
+  # it writes `nightly' into crates/zed/RELEASE_CHANNEL, brands the app "Zed
+  # Nightly" and points auto-update at the nightly feed - with no argument to
+  # turn that off, so it stays a separate attr instead of the default.
+  zed-editor = withBothZedNames prev.zed-editor;
+
+  # The flake input, for anyone who wants it: newer than nixpkgs, but built
+  # from source with no substitutes, and the nightly channel whatever tag it
+  # is pinned to - pinning v1.31.0 still yields 1.31.0-nightly.
+  #
   # Zed's flake pins cargo-about to 0.8.2 (via overrideAttrs) but inherits
   # buildFeatures from the surrounding nixpkgs' cargo-about recipe. Since
-  # nixpkgs bumped cargo-about to 0.9.0 — which moved the CLI behind a `cli`
-  # feature — the inherited `buildFeatures = [ "cli" ]` breaks the 0.8.2 build
+  # nixpkgs bumped cargo-about to 0.9.0 - which moved the CLI behind a `cli'
+  # feature - the inherited `buildFeatures = [ "cli" ]' breaks the 0.8.2 build
   # ("does not contain this feature: cli"). We follow nixpkgs (needed for the
   # crates.io User-Agent fix in fetch-cargo-vendor-util), so strip that feature
   # from the cargo-about Zed receives before it pins the version down.
-  zed-editor =
-    let
-      upstream = inputs.zed-editor.packages.${system}.default.override {
-        cargo-about = final.cargo-about.overrideAttrs (_: {
-          buildFeatures = [ ];
-          cargoBuildFeatures = [ ];
-          checkFeatures = [ ];
-          cargoCheckFeatures = [ ];
-        });
-      };
-    in
-    # Both names on PATH. This flake installs `zed'; nixpkgs' own build
-    # installs `zeditor'; people reach for either. Linked over the built store
-    # path rather than renamed in the derivation, so this costs no rebuild of a
-    # package that compiles from source.
-    final.symlinkJoin {
-      name = "zed-editor-${upstream.version}";
-      paths = [ upstream ];
-      postBuild = ''
-        if [ -e "$out/bin/zed" ] && [ ! -e "$out/bin/zeditor" ]; then
-          ln -s zed "$out/bin/zeditor"
-        elif [ -e "$out/bin/zeditor" ] && [ ! -e "$out/bin/zed" ]; then
-          ln -s zeditor "$out/bin/zed"
-        elif [ ! -e "$out/bin/zed" ]; then
-          echo "zed-editor: no bin/zed or bin/zeditor - upstream renamed it" >&2
-          exit 1
-        fi
-      '';
-      inherit (upstream) version;
-      meta = upstream.meta // {
-        mainProgram = "zed";
-      };
-    };
+  zed-editor-nightly = withBothZedNames (
+    inputs.zed-editor.packages.${system}.default.override {
+      cargo-about = final.cargo-about.overrideAttrs (_: {
+        buildFeatures = [ ];
+        cargoBuildFeatures = [ ];
+        checkFeatures = [ ];
+        cargoCheckFeatures = [ ];
+      });
+    }
+  );
 
   toolchains = {
     c = final.buildEnv {

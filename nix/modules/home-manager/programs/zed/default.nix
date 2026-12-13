@@ -48,10 +48,9 @@ in
       default = pkgs.zed-editor;
       defaultText = lib.literalExpression "pkgs.zed-editor";
       description = ''
-        The Zed to install. Defaults to the overlay's, built from the
-        zed-editor flake input: a nightly, compiled from source, so a switch
-        that has to build it is a long one. Point this at a prebuilt Zed to
-        trade currency for build time.
+        The Zed to install. The default is the stable release channel,
+        prebuilt. `pkgs.zed-editor-nightly' is the zed flake input instead:
+        newer, but the nightly channel and a from-source build.
       '';
     };
 

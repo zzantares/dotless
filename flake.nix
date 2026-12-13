@@ -190,6 +190,7 @@
                 nitpick-cli
                 pr-tools
                 zed-editor
+                zed-editor-nightly
                 ;
             }
             # Lives in the emacs package scope, not the top level, so name it
