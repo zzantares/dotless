@@ -103,6 +103,12 @@ let
       cmd = "librewolf";
       name = "Librewolf";
     };
+    "6" = {
+      key = "z";
+      app = "dev.zed.Zed.desktop";
+      cmd = "zeditor";
+      name = "Zed";
+    };
   };
 
   wsNumbers = lib.genList (i: i + 1) workspaceCount; # [ 1 … 9 ]
@@ -141,8 +147,9 @@ let
     "Firefox"
     "Files"
     "Librewolf"
+    "Zed"
   ]
-  ++ map toString (lib.range 6 workspaceCount);
+  ++ map toString (lib.range 7 workspaceCount);
 
   # App launchers on <Ctrl><Super>+<letter>, mirroring Hyprland's "SUPER CTRL"
   # exec binds. Derived from appSlots so each app's workspace, pin, and launch

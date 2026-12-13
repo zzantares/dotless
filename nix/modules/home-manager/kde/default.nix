@@ -213,6 +213,11 @@ in
         key = "Meta+Ctrl+E";
         command = "emacs";
       };
+      "launch-zed" = {
+        name = "Zed";
+        key = "Meta+Ctrl+Z";
+        command = "zeditor";
+      };
       "launch-dolphin" = {
         name = "Files";
         key = "Meta+Ctrl+.";

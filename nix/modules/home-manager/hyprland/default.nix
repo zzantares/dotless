@@ -245,6 +245,10 @@ in
           match.class = "librewolf|LibreWolf";
         }
         {
+          workspace = "name:Z";
+          match.class = "dev\\.zed\\.Zed";
+        }
+        {
           workspace = "name:.";
           match.class = "org\\.gnome\\.Nautilus|nautilus";
         }
