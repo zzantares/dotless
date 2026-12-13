@@ -712,14 +712,39 @@ in
   # ("does not contain this feature: cli"). We follow nixpkgs (needed for the
   # crates.io User-Agent fix in fetch-cargo-vendor-util), so strip that feature
   # from the cargo-about Zed receives before it pins the version down.
-  zed-editor = inputs.zed-editor.packages.${system}.default.override {
-    cargo-about = final.cargo-about.overrideAttrs (_: {
-      buildFeatures = [ ];
-      cargoBuildFeatures = [ ];
-      checkFeatures = [ ];
-      cargoCheckFeatures = [ ];
-    });
-  };
+  zed-editor =
+    let
+      upstream = inputs.zed-editor.packages.${system}.default.override {
+        cargo-about = final.cargo-about.overrideAttrs (_: {
+          buildFeatures = [ ];
+          cargoBuildFeatures = [ ];
+          checkFeatures = [ ];
+          cargoCheckFeatures = [ ];
+        });
+      };
+    in
+    # Both names on PATH. This flake installs `zed'; nixpkgs' own build
+    # installs `zeditor'; people reach for either. Linked over the built store
+    # path rather than renamed in the derivation, so this costs no rebuild of a
+    # package that compiles from source.
+    final.symlinkJoin {
+      name = "zed-editor-${upstream.version}";
+      paths = [ upstream ];
+      postBuild = ''
+        if [ -e "$out/bin/zed" ] && [ ! -e "$out/bin/zeditor" ]; then
+          ln -s zed "$out/bin/zeditor"
+        elif [ -e "$out/bin/zeditor" ] && [ ! -e "$out/bin/zed" ]; then
+          ln -s zeditor "$out/bin/zed"
+        elif [ ! -e "$out/bin/zed" ]; then
+          echo "zed-editor: no bin/zed or bin/zeditor - upstream renamed it" >&2
+          exit 1
+        fi
+      '';
+      inherit (upstream) version;
+      meta = upstream.meta // {
+        mainProgram = "zed";
+      };
+    };
 
   toolchains = {
     c = final.buildEnv {

@@ -38,7 +38,21 @@ in
     enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Whether dotless renders Zed's global_settings.json and keymap.json.";
+      description = ''
+        Install Zed and render its global_settings.json and keymap.json.
+      '';
+    };
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.zed-editor;
+      defaultText = lib.literalExpression "pkgs.zed-editor";
+      description = ''
+        The Zed to install. Defaults to the overlay's, built from the
+        zed-editor flake input: a nightly, compiled from source, so a switch
+        that has to build it is a long one. Point this at a prebuilt Zed to
+        trade currency for build time.
+      '';
     };
 
     userSettings = lib.mkOption {
@@ -286,6 +300,8 @@ in
         };
       }
     ];
+
+    home.packages = lib.mkIf cfg.enable [ cfg.package ];
 
     # Per-file entries, so ~/.config/zed stays a real directory: Zed writes
     # settings.json and other state there.

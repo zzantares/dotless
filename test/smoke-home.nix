@@ -30,8 +30,10 @@ in
         home.homeDirectory = "/home/ci";
         home.stateVersion = "24.05";
 
-        # overlay package no preset installs — check it transitively here.
-        # (zed-editor excluded: upstream zed flake warns on stdenv.isLinux.)
+        # overlay package no preset installs - check it transitively here.
+        # zed-editor needs no entry now: the zed module installs it, so the
+        # preset chain already drags it in. Its old exclusion claimed the zed
+        # flake warns on stdenv.isLinux; it no longer does.
         home.packages = [ pkgs.linear-cli ];
 
         # dotless has no secrets/; stub the sops preset's defaultSopsFile.
