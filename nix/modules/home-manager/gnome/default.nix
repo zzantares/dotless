@@ -494,6 +494,14 @@ in
     "org/gnome/settings-daemon/plugins/color" = {
       night-light-enabled = true;
       night-light-temperature = 2700;
+
+      # Fixed hours beat sunset here: sunset lands near 18:00 in winter and
+      # 20:30 in summer, screen time does not. 19:00-06:00, as doubles.
+      night-light-schedule-automatic = false;
+      night-light-schedule-from = 19.0;
+      night-light-schedule-to = 6.0;
+
+      # Only read when the schedule is automatic; kept for that switch.
       night-light-last-coordinates = mkTuple [
         20.668991
         (-103.331455)
