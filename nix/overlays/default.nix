@@ -7,31 +7,6 @@ let
 
   hsLib = final.haskell.lib.compose;
 
-  # Both Zed binary names on PATH. nixpkgs' build installs `zeditor', the zed
-  # flake's installs `zed', and people reach for either. Linked over the built
-  # store path rather than renamed in the derivation, so it costs no rebuild,
-  # and fails loudly if upstream ever ships neither.
-  withBothZedNames =
-    upstream:
-    final.symlinkJoin {
-      name = "zed-editor-${upstream.version}";
-      paths = [ upstream ];
-      postBuild = ''
-        if [ -e "$out/bin/zed" ] && [ ! -e "$out/bin/zeditor" ]; then
-          ln -s zed "$out/bin/zeditor"
-        elif [ -e "$out/bin/zeditor" ] && [ ! -e "$out/bin/zed" ]; then
-          ln -s zeditor "$out/bin/zed"
-        elif [ ! -e "$out/bin/zed" ]; then
-          echo "zed-editor: no bin/zed or bin/zeditor - upstream renamed it" >&2
-          exit 1
-        fi
-      '';
-      inherit (upstream) version;
-      meta = upstream.meta // {
-        mainProgram = "zed";
-      };
-    };
-
   # nixpkgs generates its Haskell set from a Hackage snapshot pinned in
   # pkgs/data/misc/hackage/pin.json, months behind Hackage, so a recent
   # release is absent from every compiler's set. Overridden for this set
@@ -730,12 +705,20 @@ in
   # Source tree, not a derivation; consumed as a store path.
   claude-plugins-official = inputs.claude-plugins-official;
 
-  # nixpkgs' build is the stable release channel (`channel = "stable"', stable
-  # bundle) and comes prebuilt. The zed flake's own build hardcodes nightly -
-  # it writes `nightly' into crates/zed/RELEASE_CHANNEL, brands the app "Zed
-  # Nightly" and points auto-update at the nightly feed - with no argument to
-  # turn that off, so it stays a separate attr instead of the default.
-  zed-editor = withBothZedNames prev.zed-editor;
+  # nixpkgs installs the binary as `zeditor'; `zed' is what people type, and
+  # an alias would not cover EDITOR, a desktop file or any script that execs
+  # it. Linked over the built store path, so it costs no rebuild.
+  #
+  # nixpkgs' build is the stable release channel. The zed flake's own build
+  # hardcodes nightly, which is why it is not used here.
+  zed-editor = final.symlinkJoin {
+    name = "zed-editor-${prev.zed-editor.version}";
+    paths = [ prev.zed-editor ];
+    postBuild = ''
+      ln -s zeditor "$out/bin/zed"
+    '';
+    inherit (prev.zed-editor) version meta;
+  };
 
   toolchains = {
     c = final.buildEnv {
