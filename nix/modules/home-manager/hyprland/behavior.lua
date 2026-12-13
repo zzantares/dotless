@@ -74,6 +74,7 @@ hl.bind("SUPER + CTRL + e", hl.dsp.exec_cmd([[emacsclient -c -a emacs]]))
 hl.bind("SUPER + CTRL + f", hl.dsp.exec_cmd([[firefox]]))
 hl.bind("SUPER + CTRL + w", hl.dsp.exec_cmd([[librewolf]]))
 hl.bind("SUPER + CTRL + z", hl.dsp.exec_cmd([[zeditor]]))
+hl.bind("SUPER + CTRL + s", hl.dsp.exec_cmd([[element-desktop]]))
 hl.bind("SUPER + CTRL + period", hl.dsp.exec_cmd([[nautilus]]))
 hl.bind("SUPER + CTRL + v", hl.dsp.exec_cmd([[cliphist list | wofi --dmenu | cliphist decode | wl-copy]]))
 hl.bind("SUPER + CTRL + n", hl.dsp.exec_cmd([[swaync-client -t -sw]])) -- toggle notification/quick-settings panel

@@ -218,6 +218,11 @@ in
         key = "Meta+Ctrl+Z";
         command = "zeditor";
       };
+      "launch-element" = {
+        name = "Element";
+        key = "Meta+Ctrl+S";
+        command = "element-desktop";
+      };
       "launch-dolphin" = {
         name = "Files";
         key = "Meta+Ctrl+.";

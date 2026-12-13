@@ -249,6 +249,10 @@ in
           match.class = "dev\\.zed\\.Zed";
         }
         {
+          workspace = "name:S";
+          match.class = "[Ee]lement|element-desktop";
+        }
+        {
           workspace = "name:.";
           match.class = "org\\.gnome\\.Nautilus|nautilus";
         }

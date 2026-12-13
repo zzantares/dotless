@@ -146,6 +146,8 @@ main =
                                ((mod4Mask .|. controlMask, xK_f), spawn "firefox")
                              , -- Open Zed
                                ((mod4Mask .|. controlMask, xK_z), spawn "zeditor")
+                             , -- Open Element
+                               ((mod4Mask .|. controlMask, xK_s), spawn "element-desktop")
                              , -- Launch the www dashboard: browser (centre) + calendar (right) + todoist (left)
                                ((mod4Mask .|. controlMask, xK_w), spawn dashboardCmd)
                              , -- Send focused window to the www workspace and place it in the centre
