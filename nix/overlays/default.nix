@@ -737,28 +737,6 @@ in
   # turn that off, so it stays a separate attr instead of the default.
   zed-editor = withBothZedNames prev.zed-editor;
 
-  # The flake input, for anyone who wants it: newer than nixpkgs, but built
-  # from source with no substitutes, and the nightly channel whatever tag it
-  # is pinned to - pinning v1.31.0 still yields 1.31.0-nightly.
-  #
-  # Zed's flake pins cargo-about to 0.8.2 (via overrideAttrs) but inherits
-  # buildFeatures from the surrounding nixpkgs' cargo-about recipe. Since
-  # nixpkgs bumped cargo-about to 0.9.0 - which moved the CLI behind a `cli'
-  # feature - the inherited `buildFeatures = [ "cli" ]' breaks the 0.8.2 build
-  # ("does not contain this feature: cli"). We follow nixpkgs (needed for the
-  # crates.io User-Agent fix in fetch-cargo-vendor-util), so strip that feature
-  # from the cargo-about Zed receives before it pins the version down.
-  zed-editor-nightly = withBothZedNames (
-    inputs.zed-editor.packages.${system}.default.override {
-      cargo-about = final.cargo-about.overrideAttrs (_: {
-        buildFeatures = [ ];
-        cargoBuildFeatures = [ ];
-        checkFeatures = [ ];
-        cargoCheckFeatures = [ ];
-      });
-    }
-  );
-
   toolchains = {
     c = final.buildEnv {
       name = "c-toolchain";

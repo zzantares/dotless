@@ -46,9 +46,6 @@
     doomemacs.url = "github:doomemacs/doomemacs";
     doomemacs.flake = false;
 
-    zed-editor.url = "github:zed-industries/zed?ref=v1.31.0";
-    zed-editor.inputs.nixpkgs.follows = "nixpkgs";
-
     opencode.url = "github:anomalyco/opencode?ref=v1.18.25";
 
     # Anthropic's official plugin marketplace. Source-only; only the
@@ -190,7 +187,6 @@
                 nitpick-cli
                 pr-tools
                 zed-editor
-                zed-editor-nightly
                 ;
             }
             # Lives in the emacs package scope, not the top level, so name it

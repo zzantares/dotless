@@ -48,9 +48,8 @@ in
       default = pkgs.zed-editor;
       defaultText = lib.literalExpression "pkgs.zed-editor";
       description = ''
-        The Zed to install. The default is the stable release channel,
-        prebuilt. `pkgs.zed-editor-nightly' is the zed flake input instead:
-        newer, but the nightly channel and a from-source build.
+        The Zed to install. Tracks nixpkgs, which builds the stable release
+        channel.
       '';
     };
 
