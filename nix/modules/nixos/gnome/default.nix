@@ -36,23 +36,11 @@
     wantedBy = lib.mkForce [ "graphical-session.target" ];
   };
 
-  # Warm screen light at night
-  location.provider = "geoclue2";
+  # No redshift: its randr/vidmode backends are X11 and drm needs DRM master,
+  # which mutter holds. Night light comes from gsd-color (dconf, Home Manager).
+  # geoclue2 is kept for GNOME's own location consumers.
   services.geoclue2.enable = lib.mkDefault true;
   services.geoclue2.geoProviderUrl = "https://api.beacondb.net/v1/geolocate";
-  services.redshift = {
-    enable = lib.mkDefault true;
-
-    brightness = {
-      day = "1";
-      night = "0.90";
-    };
-
-    temperature = {
-      day = 6500;
-      night = 2000;
-    };
-  };
 
   # Enable touchpad support (enabled default in most desktopManager).
   services.libinput.enable = lib.mkDefault true;
