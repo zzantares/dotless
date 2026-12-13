@@ -508,7 +508,7 @@ in
       ]; # TODO move to sensitive values?
     };
 
-    "org/gnome/settings-daemon/plugins/color" = {
+    "org/gnome/settings-daemon/plugins/power" = {
       power-button-action = "suspend";
       sleep-inactive-ac-type = "nothing";
       sleep-inactive-ac-timeout = 3600;
