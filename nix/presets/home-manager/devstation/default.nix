@@ -450,6 +450,12 @@ in
     in
     ''
       android.aapt2FromMavenOverride=${sdk}/build-tools/${buildToolsVersion}/aapt2
+
+      # AGP calls the override above an unsupported project option and warns on
+      # every build and every Studio sync. The warning is about the line above,
+      # which is not optional here, so it is noise - suppressed beside the
+      # cause rather than in each project's own gradle.properties.
+      android.sync.suppressAgpWarnings=UNSUPPORTED_PROJECT_OPTION_USE
     '';
 
   # We put this here because it only makes sense on devstations
