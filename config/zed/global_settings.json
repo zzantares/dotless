@@ -43,6 +43,24 @@
   "languages": {
     "C": {
       "format_on_save": "on"
+    },
+    // The Kotlin extension registers two servers. Pick JetBrains' explicitly:
+    // the community one is not installed, so falling back to it would fail
+    // quietly rather than loudly.
+    "Kotlin": {
+      "language_servers": ["kotlin-lsp", "!kotlin-language-server"]
+    }
+  },
+
+  "lsp": {
+    // `kotlin-lsp` is a wrapper that already supplies --stdio, because
+    // lsp-mode's kotlin client runs its executable with no arguments at all.
+    // The extension passes --stdio too, so without this the server is spawned
+    // as `intellij-server --stdio --stdio`.
+    "kotlin-lsp": {
+      "binary": {
+        "arguments": []
+      }
     }
   }
 }
