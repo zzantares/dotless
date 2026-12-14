@@ -9,10 +9,14 @@
   "ui_font_size": 16,
   "buffer_font_size": 16,
   // Zed follows the desktop's light/dark preference on its own.
+  //
+  // Operandi is the light half of the Modus family and Vivendi the dark one,
+  // so the Deuteranopia variant in the dark slot was a theme Zed found no
+  // dark version of and fell back from.
   "theme": {
     "mode": "system",
     "light": "Solarized Light",
-    "dark": "Modus Operandi Deuteranopia"
+    "dark": "Modus Vivendi Deuteranopia"
   },
 
   // Zed has no packaging story Nix can drive, so extensions are declared
@@ -23,7 +27,10 @@
   // which only shows up once Zed has fetched it.
   "auto_install_extensions": {
     "lean4": true,
-    "kotlin": true
+    "kotlin": true,
+    // Ships the Modus themes; the dark one above comes from here, and
+    // without it Zed has nothing to load and silently falls back.
+    "modus-themes": true
   },
 
   // By default clang and gcc by will recognize *.C and *.H (uppercase extensions)

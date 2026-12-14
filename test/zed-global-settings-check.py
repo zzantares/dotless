@@ -33,8 +33,15 @@ while i < n:
 cfg = json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
 
 assert cfg["vim_mode"] is True, cfg.get("vim_mode")
-assert cfg["theme"]["dark"] == "Modus Operandi Deuteranopia", cfg["theme"]
+assert cfg["theme"]["dark"] == "Modus Vivendi Deuteranopia", cfg["theme"]
 assert cfg["theme"]["light"] == "Solarized Light", cfg["theme"]
+
+# The dark theme comes from an extension, and pinning the name without
+# pinning its source is how "theme not found" went unnoticed: this file
+# asserted the broken value rather than catching it.
+assert cfg["auto_install_extensions"].get("modus-themes") is True, cfg[
+    "auto_install_extensions"
+]
 assert cfg["theme"]["mode"] == "system", cfg["theme"]
 assert cfg["ui_font_size"] == 16, cfg["ui_font_size"]
 assert cfg["file_types"]["C"] == ["C", "H"], cfg["file_types"]
