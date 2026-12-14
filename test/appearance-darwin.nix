@@ -112,4 +112,12 @@ assert lib.assertMsg (
   !(lib.hasInfix "dark-mode-notify" linux.dotless.appearance.providers.linux.detect)
 ) "the linux provider reaches for dark-mode-notify";
 
+# Option values alone never reach a package's own evaluation, so a linux-only
+# derivation in the preset sailed through this file and broke every mac on the
+# next switch. Forcing each drvPath is pure eval - no darwin path reaches the
+# builder below, which still takes no inputs.
+assert lib.assertMsg (lib.deepSeq (map (
+  p: p.drvPath
+) darwin.home.packages) true) "a package in darwin's home.packages does not evaluate on darwin";
+
 pkgs.runCommand "appearance-darwin-check" { } "touch $out"

@@ -5,6 +5,7 @@
   fetchurl,
   autoPatchelfHook,
   makeWrapper,
+  unzip,
   jetbrains,
 }:
 
@@ -12,9 +13,14 @@ let
   version = "271.3588.0";
   base = "https://download.jetbrains.com/language-server/kotlin-server/${version}";
 
-  # Hashes are JetBrains' own published .sha256 files, converted to SRI.
-  # Darwin ships .sit archives, which nothing here can unpack - and iOS work
-  # needs Xcode anyway, so a Mac gets the LSP from the IDE.
+  # Hashes are JetBrains' own published .sha256 files, converted to SRI. The
+  # macOS `.sit' is a zip despite the extension, so unzip reads it; the two
+  # platforms otherwise ship the same tree.
+  #
+  # x86_64-darwin is deliberately absent: nixpkgs 26.11 dropped the platform,
+  # so nothing can evaluate there, and this flake builds for x86_64-linux and
+  # aarch64-darwin only. aarch64-linux stays - nixpkgs supports it, and the
+  # overlay reaches further than this flake's own outputs.
   srcs = {
     "x86_64-linux" = {
       file = "kotlin-server-${version}.tar.gz";
@@ -24,7 +30,13 @@ let
       file = "kotlin-server-${version}-aarch64.tar.gz";
       hash = "sha256-oxg1dUkE+2KGqXS7QV7b3pcaGfuBZG/UMWAfV88z/1I=";
     };
+    "aarch64-darwin" = {
+      file = "kotlin-server-${version}-aarch64.sit";
+      hash = "sha256-23LwK0pwk2Ez1m/751QLvtHaN0CrSCLcZoTt0E5RspY=";
+    };
   };
+
+  inherit (stdenvNoCC.hostPlatform) isDarwin;
 
   platformSrc =
     srcs.${stdenvNoCC.hostPlatform.system}
@@ -39,24 +51,33 @@ stdenvNoCC.mkDerivation {
     inherit (platformSrc) hash;
   };
 
+  # The extension is .sit, so stdenv has no unpacker for it by name.
+  unpackCmd = lib.optionalString isDarwin "unzip -qq $curSrc";
+  sourceRoot = "kotlin-server-${version}";
+
   nativeBuildInputs = [
-    autoPatchelfHook
     makeWrapper
-  ];
+  ]
+  ++ lib.optionals isDarwin [ unzip ]
+  ++ lib.optionals (!isDarwin) [ autoPatchelfHook ];
 
-  buildInputs = [ stdenv.cc.cc.lib ];
+  buildInputs = lib.optionals (!isDarwin) [ stdenv.cc.cc.lib ];
 
-  # The archive carries a full JetBrains Runtime. Swapping it for the nixpkgs
-  # build keeps autoPatchelf off ~700 ELF files and tracks nixpkgs' security
-  # updates instead of pinning whatever JBR shipped in this release.
+  # On Linux the bundled JetBrains Runtime is swapped for the nixpkgs build:
+  # it keeps autoPatchelf off ~700 ELF files and tracks nixpkgs' JDK updates.
+  # jetbrains.jdk has no darwin platforms, and a Mach-O JDK needs no patching,
+  # so darwin keeps the runtime that shipped in the archive.
   installPhase = ''
     runHook preInstall
 
     mkdir -p $out/share/kotlin-lsp
     cp -r ./* $out/share/kotlin-lsp/
+  ''
+  + lib.optionalString (!isDarwin) ''
     rm -rf $out/share/kotlin-lsp/jbr
     ln -s ${jetbrains.jdk.home} $out/share/kotlin-lsp/jbr
-
+  ''
+  + ''
     # kotlin-lsp.sh is deprecated upstream; bin/intellij-server is the entry
     # point product-info.json names.
     rm -f $out/share/kotlin-lsp/kotlin-lsp.sh
