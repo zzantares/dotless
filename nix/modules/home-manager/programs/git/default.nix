@@ -13,9 +13,16 @@ let
   identityFile = "${config.home.homeDirectory}/${profile.identityFile}";
 
   ssh-agent-signer = import ../ssh-agent-signer.nix { inherit pkgs lib identityFile; };
+
+  # difft speaks git's 7-argument external-diff form, so it drops straight into
+  # diff.external; difftool would want $LOCAL/$REMOTE instead.
+  difft = "${lib.getExe pkgs.difftastic} --display side-by-side-show-both";
 in
 {
-  home.packages = with pkgs; [ git-crypt ];
+  home.packages = with pkgs; [
+    git-crypt
+    difftastic
+  ];
 
   home.file.allowed-signers = {
     enable = config.programs.git.signing.signByDefault;
@@ -158,6 +165,9 @@ in
           wip = "commit --all --no-verify --no-gpg-sign --message '[skip ci] WIP'";
           co = "!fzf-git-checkout";
           br = "!fzf-git-branch";
+          # Opt-in only: diff.external stays unset globally, so plain `git diff`
+          # keeps emitting patches for delta, nitpick and `git apply`.
+          difft = "-c 'diff.external=${difft}' diff";
         };
 
       }
