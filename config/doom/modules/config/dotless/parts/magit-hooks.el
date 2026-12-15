@@ -26,11 +26,6 @@
                (map! :map git-rebase-mode-map :nv "C-k" #'git-rebase-move-line-down)
                (map! :map git-rebase-mode-map :nv "C-h" #'git-rebase-move-line-up)))
 
-(map! :map '(magit-status-mode-map forge-topic-mode-map)
-      :leader
-      :desc "Start code review"
-      :g "g v" '+magit/start-code-review)
-
 ;; (map! :map magit-status-mode-map :nv "RET" #'forge-visit-topic) ; this also overrides visiting diff at point we don't want that
 
 (add-hook! 'magit-status-mode-hook

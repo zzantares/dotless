@@ -27,7 +27,6 @@
 (load! "parts/forge")
 (load! "parts/magit")
 (load! "parts/smerge")
-(load! "parts/code-review")
 (load! "parts/so-long")
 (load! "parts/magit-hooks")
 (load! "parts/gptel-magit")

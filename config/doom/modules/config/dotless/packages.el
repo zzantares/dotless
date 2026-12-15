@@ -63,3 +63,9 @@
 (when (file-directory-p "~/workspace/emacs/color-theme-sanityinc-tomorrow")
   (package! color-theme-sanityinc-tomorrow
     :recipe (:local-repo "~/workspace/emacs/color-theme-sanityinc-tomorrow")))
+
+;; Broken: Doom pins ghub 5.3.0, and ghub 5.1 stopped loading `ghub-legacy', so
+;; `ghub-graphql' is unbound and `code-review-start' throws. Fix is unmerged
+;; upstream - doomelpa/code-review#10. Re-enable then, for the review threads
+;; nitpick cannot read.
+(package! code-review :disable t)
