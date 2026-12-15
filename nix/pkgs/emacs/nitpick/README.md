@@ -471,6 +471,22 @@ the sections consistent. From there the review is the full one - real files on
 both sides, diff-hl painting them, `nitpick-comment` able to anchor a thread.
 Until then `nitpick-comment` says so rather than failing at the forge.
 
+### Making the checkout a project
+
+A worktree is files on disk and nothing more. What makes it answerable - the
+project indexed, a language server given its root - is the editor's to decide,
+so `nitpick-pr-checkout-functions` is called with the worktree as it lands,
+once per checkout, before the pane is re-read from it:
+
+```elisp
+(add-hook 'nitpick-pr-checkout-functions #'my-register-worktree)
+```
+
+It matters because a review is read, not only diffed: without a language
+server rooted there, a changed function has no callers to jump to, which is
+the question a diff cannot answer. dotless' Doom config adds the worktree as
+a projectile project and an lsp workspace folder.
+
 ### A repository you do not have
 
 `git pr` adds a worktree to a clone you already have, so a PR of a repository

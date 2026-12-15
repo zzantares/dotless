@@ -1,25 +1,41 @@
 ;;; parts/forge-worktree.el -*- lexical-binding: t; -*-
 
+(defun zz-register-worktree-project (path)
+  "Make PATH a project Emacs can answer questions about.
+A review worktree is read, not just diffed: xref and the language server need
+it indexed, or a changed function has no callers to find."
+  (projectile-add-known-project path)
+  ;; Not autoloaded, so only once lsp-mode is up. A second checkout of the
+  ;; same PR would otherwise add the folder twice.
+  (when (fboundp 'lsp-workspace-folders-add)
+    (unless (member (directory-file-name path)
+                    (mapcar #'directory-file-name
+                            (lsp-session-folders (lsp-session))))
+      (lsp-workspace-folders-add path))))
+
 (defun zz-forge-checkout-worktree (orig-fun &rest orig-args)
   "Meant to be used as an advice to `forge-checkout-worktree' in which the
-created worktree is added as a projectile project and an lsp workspace folder
-and switch to it after checkout, and diff-hl is pointed at the PR's base so the
-worktree files are annotated with the PR's changes."
+created worktree is registered as a project and switched to after checkout,
+and diff-hl is pointed at the PR's base so the worktree files are annotated
+with the PR's changes."
   (forge-pull)
   (let ((the-path (car orig-args))
         ;; `forge-read-pullreq' hands over an id, not the object.
         (the-pullreq (forge-get-pullreq (nth 1 orig-args)))
         (+workspaces-switch-project-function #'magit-status))
     (apply orig-fun orig-args)
-    (projectile-add-known-project the-path)
+    (zz-register-worktree-project the-path)
     (projectile-switch-project-by-name the-path)
-    ;; Not autoloaded, so only once lsp-mode is up.
-    (when (fboundp 'lsp-workspace-folders-add)
-      (lsp-workspace-folders-add the-path))
     (when (fboundp 'nitpick-diff-hl-set-from-pullreq)
       (nitpick-diff-hl-set-from-pullreq the-path the-pullreq))))
 
 (advice-add 'forge-checkout-worktree :around #'zz-forge-checkout-worktree)
+
+;; `nitpick-pr' reaches a worktree without forge, which is the only way a
+;; Forgejo PR gets one. Registration only: switching would run
+;; `magit-status' over the pane being read, and `nitpick-tree' sets the diff
+;; base itself.
+(add-hook 'nitpick-pr-checkout-functions #'zz-register-worktree-project)
 
 (defun zz-forge-checkout-worktree-read-directory (pullreq)
   "Read the worktree directory for PULLREQ, defaulting to <number>-<branch>.

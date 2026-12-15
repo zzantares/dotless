@@ -66,6 +66,18 @@ under $XDG_CACHE_HOME - disposable, and pruned by nothing but you."
                  directory)
   :group 'nitpick)
 
+(defcustom nitpick-pr-checkout-functions nil
+  "Functions called with the worktree `git pr\=' has just made.
+A checkout is where a pull request stops being a patch and becomes files, so
+this is where an editor makes it a project: indexing it, giving a language
+server its root, whatever a checkout means to you.  Nitpick itself knows about
+none of that.
+
+Called once per checkout, from the process sentinel, with the worktree as its
+only argument, before the pane is re-read from it."
+  :type 'hook
+  :group 'nitpick)
+
 ;;;; Naming a pull request
 
 (defconst nitpick-pr--url-re
@@ -306,7 +318,8 @@ visit that asked for the files carries on where it left off."
         (nitpick-pr--start pr 'checkout file pending)))
      ((null path)
       (message "nitpick-pr: git pr printed no worktree for %s" label))
-     (t (funcall pending path)))))
+     (t (run-hook-with-args 'nitpick-pr-checkout-functions path)
+        (funcall pending path)))))
 
 (defun nitpick-pr--join (job label file callback)
   "Have JOB open FILE with CALLBACK once it lands, and say where it has got to.
