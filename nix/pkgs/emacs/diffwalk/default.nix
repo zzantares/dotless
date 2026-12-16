@@ -19,6 +19,8 @@ trivialBuild {
     runHook preCheck
     emacs --batch -L . -l ert -l diffwalk -l test/diffwalk-test.el \
       -f ert-run-tests-batch-and-exit
+    emacs --batch -L . -l ert -l diffwalk-tree -l test/diffwalk-tree-test.el \
+      -f ert-run-tests-batch-and-exit
     runHook postCheck
   '';
 
