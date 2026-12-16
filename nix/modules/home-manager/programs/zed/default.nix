@@ -39,17 +39,19 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Install Zed and render its global_settings.json and keymap.json.
+        Render Zed's global_settings.json and keymap.json, and install
+        `package` when it is not null.
       '';
     };
 
     package = lib.mkOption {
-      type = lib.types.package;
+      type = lib.types.nullOr lib.types.package;
       default = pkgs.zed-editor;
       defaultText = lib.literalExpression "pkgs.zed-editor";
       description = ''
         The Zed to install. Tracks nixpkgs, which builds the stable release
-        channel.
+        channel. Set to null to install no binary and keep the configuration,
+        for a Zed that comes from apt, Homebrew or Zed's own installer.
       '';
     };
 
@@ -299,7 +301,7 @@ in
       }
     ];
 
-    home.packages = lib.mkIf cfg.enable [ cfg.package ];
+    home.packages = lib.mkIf (cfg.enable && cfg.package != null) [ cfg.package ];
 
     # Per-file entries, so ~/.config/zed stays a real directory: Zed writes
     # settings.json and other state there.

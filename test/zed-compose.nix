@@ -45,9 +45,19 @@ let
   # Opting in links the consumer's own settings.json; dotless never writes one.
   optedIn = (mkHome { dotless.editors.zed.userSettings = true; }).config.xdg.configFile;
   userSettings = optedIn."zed/settings.json".source;
+
+  # package = null is the config-only build: a Zed from apt or Homebrew still
+  # gets dotless's keymap and settings.
+  noPackage = mkHome { dotless.editors.zed.package = null; };
+  installs = home: map (drv: drv.name) home.config.home.packages;
+  hasZed = home: builtins.any (lib.hasPrefix "zed-editor") (installs home);
 in
 assert !(builtins.hasAttr "zed/settings.json" files);
 assert builtins.hasAttr "zed/settings.json" optedIn;
+assert hasZed (mkHome { });
+assert !(hasZed noPackage);
+assert noPackage.config.xdg.configFile."zed/keymap.json".source == keymap;
+assert noPackage.config.xdg.configFile."zed/global_settings.json".source == globalSettings;
 pkgs.runCommand "zed-compose-check"
   {
     nativeBuildInputs = [

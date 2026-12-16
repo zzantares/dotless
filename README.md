@@ -388,6 +388,13 @@ It is declared rather than detected because probing your home with
 `builtins.pathExists` is impure and fails in CI. Leave it `false` to manage
 `~/.config/zed/settings.json` yourself, or not at all.
 
+If your Zed comes from apt, Homebrew or Zed's own installer, take the config
+without the binary:
+
+```nix
+dotless.editors.zed.package = null;   # enable stays true
+```
+
 Keybindings have no such tier - Zed reads one `keymap.json` - so dotless
 generates it from `dotless.editors.zed.keymap`. Zed gives precedence to later
 blocks, so append:
