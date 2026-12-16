@@ -1,0 +1,364 @@
+;;; diffwalk.el --- The files a diff touches, as data -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Julio Cesar
+
+;; SPDX-License-Identifier: MIT
+
+;;; Commentary:
+
+;; What a tree of changed files is built out of, with no pane, no window and no
+;; review around it: git's own output parsed, a washed magit diff read back,
+;; and the paths folded into nodes carrying their subtree's counts.
+;;
+;; Two sources answer the same shape.  `diffwalk-changes' asks git what a
+;; revision and a worktree differ by.  `diffwalk-diff-changes' reads it back out
+;; of a magit diff buffer, which is the only source a patch has.  Either way a
+;; file is a plist of `:file', `:status', `:added', `:deleted', `:binary' and
+;; `:from', and `diffwalk-build' folds a list of those into a tree.
+;;
+;; magit is the one dependency, and it is not in scope at build time: the user's
+;; own Emacs installs it, and a second copy would shadow that one.
+
+;;; Code:
+
+(require 'eieio)
+(require 'seq)
+(require 'subr-x)
+
+(declare-function magit-git-insert "magit-git" (&rest args))
+(defvar magit-root-section)
+
+;;;; Options
+
+(defgroup diffwalk nil
+  "The files a diff touches, as data."
+  :group 'tools
+  :prefix "diffwalk-")
+
+(defcustom diffwalk-collapse-dirs t
+  "Whether a chain of single-child directories is drawn as one node.
+Nil draws `nix', `pkgs' and `emacs' as three, the way a file tree does."
+  :type 'boolean
+  :group 'diffwalk)
+
+;;;; Utilities
+
+(defun diffwalk--oref (object slot)
+  "Return SLOT of OBJECT.
+Through `eieio-oref' with the slot in a variable: a literal makes the
+byte-compiler check it against magit classes it cannot see at build time."
+  (eieio-oref object slot))
+
+(defun diffwalk-git-output (&rest args)
+  "Return the output of git ARGS as a string.
+Every caller passes `-z', so paths arrive raw: git quotes a path with odd
+characters in it in every other format, and the quoting is not undone here."
+  (with-temp-buffer
+    (apply #'magit-git-insert args)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+;;;; Reading the diff out of git
+
+(defun diffwalk-parse-name-status (out)
+  "Parse OUT, the `-z' output of `git diff --name-status'.
+Return an alist of (PATH . STATUS), STATUS as git spells it - a letter, or a
+letter and a similarity index for a rename.  A rename names two paths, old
+then new; the new one is where the file is now, so that is the one kept, with
+the old one recorded next to it: (PATH STATUS . OLD-PATH)."
+  (let ((fields (split-string out "\0" t))
+        acc)
+    (while (cdr fields)
+      (let* ((status (pop fields))
+             (renamed (memq (aref status 0) '(?R ?C)))
+             (old (and renamed (pop fields)))
+             (path (pop fields)))
+        (push (if old (list path status old) (list path status)) acc)))
+    (nreverse acc)))
+
+(defconst diffwalk--numstat-re
+  "\\`\\([0-9]+\\|-\\)\t\\([0-9]+\\|-\\)\t\\(.*\\)\\'"
+  "What one `git diff --numstat -z' record looks like.
+The counts are `-' for a binary file.  The path is empty when the record is a
+rename, whose two paths follow as their own fields.")
+
+(defun diffwalk-parse-numstat (out)
+  "Parse OUT, the `-z' output of `git diff --numstat'.
+Return an alist of (PATH ADDED . DELETED), the counts nil for a binary file.
+
+Unlike `--name-status', a record here is not NUL-terminated field by field:
+the counts and the path share one field, except for a rename, which ends the
+field after the counts and follows it with the old and new paths.  Which is
+why the split must keep empty fields - that empty path is the only thing
+marking a rename."
+  (let ((fields (split-string out "\0"))
+        acc)
+    (while fields
+      (let ((field (pop fields)))
+        (when (string-match diffwalk--numstat-re field)
+          (let ((added (match-string 1 field))
+                (deleted (match-string 2 field))
+                (path (match-string 3 field)))
+            (when (equal path "")
+              (pop fields)                ; the old path
+              (setq path (or (pop fields) "")))
+            (unless (equal path "")
+              (push (list path
+                          (and (not (equal added "-")) (string-to-number added))
+                          (and (not (equal deleted "-")) (string-to-number deleted)))
+                    acc))))))
+    (nreverse acc)))
+
+(defun diffwalk--untracked ()
+  "Return the untracked files in `default-directory''s repository."
+  (split-string (diffwalk-git-output
+                 "ls-files" "--others" "--exclude-standard" "-z")
+                "\0" t))
+
+(defconst diffwalk--binary-head 8000
+  "Bytes of a file read to decide whether it is binary.
+What git reads for the same decision.")
+
+(defun diffwalk--binary-p (file)
+  "Non-nil when FILE has a NUL byte in its head, which is git's rule too."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file nil 0 diffwalk--binary-head)
+    (and (search-forward "\0" nil t) t)))
+
+(defun diffwalk--line-count (file)
+  "Return the number of lines in FILE, an unterminated last line counted.
+Which is how git counts the lines a new file adds."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (count-lines (point-min) (point-max))))
+
+(defun diffwalk-untracked-entry (path)
+  "Return the file plist for untracked PATH, relative to `default-directory'.
+Every line of it is an added line, and it is counted here: the file is in no
+diff, so git never says how long it is.  A binary one is counted as nothing
+and says `bin', the way a binary file in the diff does.
+
+A file that cannot be read is left uncounted rather than failing the caller -
+`git ls-files' listed it, and what it listed can be gone, a dangling symlink
+or another user's."
+  (condition-case nil
+      (let ((binary (diffwalk--binary-p path)))
+        (list :file path
+              :status "?"
+              :added (and (not binary) (diffwalk--line-count path))
+              :binary binary))
+    (file-error (list :file path :status "?"))))
+
+(defun diffwalk-changes (root revision &optional untracked)
+  "Return a plist per file that differs between REVISION and ROOT's worktree.
+Each plist carries the repository-relative `:file', git's `:status' marker,
+the `:added' and `:deleted' line counts, and `:from' for a rename.  REVISION
+is passed to git as given, so a caller that resolves a merge base resolves it
+before calling.  With UNTRACKED the untracked files are listed too."
+  (let* ((default-directory root)
+         (stats (diffwalk-parse-numstat
+                 (diffwalk-git-output "diff" "--numstat" "-z" revision)))
+         (files
+          (mapcar
+           (lambda (entry)
+             (let* ((path (nth 0 entry))
+                    (stat (assoc path stats)))
+               (list :file path
+                     :status (nth 1 entry)
+                     :from (nth 2 entry)
+                     :added (nth 1 stat)
+                     :deleted (nth 2 stat)
+                     ;; git diffed it and would not say by how much.
+                     :binary (and stat (null (nth 1 stat)) (null (nth 2 stat))))))
+           (diffwalk-parse-name-status
+            (diffwalk-git-output "diff" "--name-status" "-z" revision)))))
+    (append files
+            (and untracked
+                 (mapcar #'diffwalk-untracked-entry (diffwalk--untracked))))))
+
+;;;; Reading the diff out of a magit buffer
+
+(defun diffwalk-file-sections (buffer)
+  "Return BUFFER's own file sections, in the order the diff wrote them.
+The diff's own, never the diffstat's: those name the same files and are
+children of the diffstat section rather than of the root."
+  (with-current-buffer buffer
+    (seq-filter
+     (lambda (section)
+       (and (eq (diffwalk--oref section 'type) 'file)
+            (stringp (diffwalk--oref section 'value))))
+     (and magit-root-section
+          (diffwalk--oref magit-root-section 'children)))))
+
+(defun diffwalk-node-sections (all node root)
+  "Return the sections of ALL that NODE's changes are in, in diff order.
+A file is the one section whose value is its path - for a rename that is the
+new name, which is the one a tree lists.  A directory is every section under
+it.  Empty when the diff holds none: a tree read before the last commit lists
+files the diff no longer has."
+  (let* ((dir (plist-get node :dir))
+         (want (if dir
+                   (file-name-as-directory
+                    (file-relative-name (plist-get node :path) root))
+                 (plist-get node :file))))
+    (seq-filter
+     (lambda (section)
+       (let ((value (diffwalk--oref section 'value)))
+         (if dir (string-prefix-p want value) (equal want value))))
+     all)))
+
+(defun diffwalk-contiguous-p (all sections)
+  "Whether SECTIONS are a run of ALL with nothing of ALL between them.
+What narrowing needs, and what git's own ordering by path gives a subtree -
+but rename detection can place a file outside its directory's run, and Emacs
+cannot narrow around a hole."
+  (let ((from (seq-position all (car sections) #'eq))
+        (to (seq-position all (car (last sections)) #'eq)))
+    (and from to (= (length sections) (1+ (- to from))))))
+
+(defun diffwalk-patch-status (header source)
+  "Return git's status letter for a file section with HEADER and SOURCE.
+HEADER is the raw diff header magit kept, SOURCE the name a rename came from."
+  (cond ((and header (string-match-p "^new file" header)) "A")
+        ((and header (string-match-p "^deleted file" header)) "D")
+        (source "R")
+        (t "M")))
+
+(defun diffwalk--count-changed (beg end)
+  "Return (ADDED . DELETED), counting the changed lines between BEG and END.
+The headers are not in the buffer - magit keeps them in the section - so
+every `+' and `-' line between the two is a changed line."
+  (let ((added 0)
+        (deleted 0))
+    (save-excursion
+      (goto-char beg)
+      (while (< (point) end)
+        (pcase (char-after)
+          (?+ (setq added (1+ added)))
+          (?- (setq deleted (1+ deleted))))
+        (forward-line 1)))
+    (cons added deleted)))
+
+(defun diffwalk-diff-changes (buffer)
+  "Return a plist per file in BUFFER's washed diff.
+What `diffwalk-changes' returns for a revision, read back out of the diff
+instead: a patch has no revision to ask git about, and the tree and the diff
+cannot then disagree about what it holds."
+  (with-current-buffer buffer
+    (save-restriction
+      (widen)
+      (mapcar
+       (lambda (section)
+         (let* ((source (diffwalk--oref section 'source))
+                (binary (diffwalk--oref section 'binary))
+                (counts (and (not binary)
+                             (diffwalk--count-changed
+                              (diffwalk--oref section 'start)
+                              (diffwalk--oref section 'end)))))
+           (list :file (diffwalk--oref section 'value)
+                 :status (diffwalk-patch-status
+                          (diffwalk--oref section 'header) source)
+                 :from source
+                 :added (car counts)
+                 :deleted (cdr counts)
+                 :binary (and binary t))))
+       (diffwalk-file-sections buffer)))))
+
+;;;; Folding the paths into a tree
+
+(defun diffwalk--sort (nodes)
+  "Return NODES with the directories first, each group by name."
+  (sort nodes
+        (lambda (a b)
+          (let ((a-dir (plist-get a :dir))
+                (b-dir (plist-get b :dir)))
+            (if (eq (not a-dir) (not b-dir))
+                (string-lessp (plist-get a :name) (plist-get b :name))
+              (and a-dir t))))))
+
+(defun diffwalk--nodes (entries dir)
+  "Return the nodes DIR holds for ENTRIES.
+ENTRIES is a list of (SEGMENTS . FILE): the path segments still to be folded,
+and the file plist they came from.  Entries sharing a first segment are that
+segment's node - a file when nothing follows the segment, else a directory
+holding whatever the rest of the segments fold into.  A name cannot be both,
+so a group is never mixed."
+  (let (nodes)
+    (dolist (group (seq-group-by (lambda (entry) (car (car entry))) entries))
+      (let* ((name (car group))
+             (members (cdr group))
+             (path (expand-file-name name dir)))
+        (push (if (cdr (car (car members)))
+                  (list :name name :path path :dir t
+                        :children (diffwalk--nodes
+                                   (mapcar (lambda (entry)
+                                             (cons (cdr (car entry)) (cdr entry)))
+                                           members)
+                                   path))
+                (append (list :name name :path path :dir nil) (cdr (car members))))
+              nodes)))
+    (diffwalk--sort nodes)))
+
+(defun diffwalk--collapse (nodes)
+  "Return NODES with each chain of single-child directories folded into one.
+Depth first, so a chain of any length collapses in the one pass: by the time a
+directory is looked at, its own child has already swallowed everything below
+it."
+  (mapcar
+   (lambda (node)
+     (if (not (plist-get node :dir))
+         node
+       (let* ((children (diffwalk--collapse (plist-get node :children)))
+              (only (and (null (cdr children)) (car children))))
+         (if (and diffwalk-collapse-dirs only (plist-get only :dir))
+             (list :name (concat (plist-get node :name) "/" (plist-get only :name))
+                   :path (plist-get only :path)
+                   :dir t
+                   :children (plist-get only :children))
+           (list :name (plist-get node :name)
+                 :path (plist-get node :path)
+                 :dir t
+                 :children children)))))
+   nodes))
+
+(defun diffwalk-sum (nodes key)
+  "Return the sum of KEY over NODES, counting a node without one as nothing."
+  (apply #'+ (delq nil (mapcar (lambda (node) (plist-get node key)) nodes))))
+
+(defun diffwalk--roll-up (nodes)
+  "Return NODES with every directory carrying its subtree's line counts.
+Depth first, so a directory sums children that already hold their own
+subtree's counts.  What nothing counts - a binary file, one that could not
+be read - adds nothing, the way it adds nothing to the totals."
+  (mapcar
+   (lambda (node)
+     (if (not (plist-get node :dir))
+         node
+       (let ((children (diffwalk--roll-up (plist-get node :children))))
+         (list :name (plist-get node :name)
+               :path (plist-get node :path)
+               :dir t
+               :added (diffwalk-sum children :added)
+               :deleted (diffwalk-sum children :deleted)
+               :children children))))
+   nodes))
+
+(defun diffwalk-build (files root)
+  "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
+  (diffwalk--roll-up
+   (diffwalk--collapse
+    (diffwalk--nodes
+     (mapcar (lambda (file)
+               (cons (split-string (plist-get file :file) "/" t) file))
+             files)
+     root))))
+
+(defun diffwalk-totals (files)
+  "Return (COUNT ADDED DELETED) over FILES."
+  (list (length files)
+        (diffwalk-sum files :added)
+        (diffwalk-sum files :deleted)))
+
+(provide 'diffwalk)
+;;; diffwalk.el ends here

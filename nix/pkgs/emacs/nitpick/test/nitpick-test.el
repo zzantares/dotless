@@ -12,6 +12,7 @@
 (require 'cl-lib)
 (require 'nitpick)
 (require 'nitpick-tree)
+(require 'diffwalk)
 (require 'nitpick-patch)
 (require 'nitpick-pr)
 
@@ -1046,248 +1047,40 @@ the forge's own \"Files changed\" - and not what the base gained since."
       (should-not (nitpick-diff-hl--suggested-base "/tmp/wt")))))
 
 ;;;; Changed-file tree: reading git
+;;
+;; The parsing and the folding are diffwalk's, and tested there.  What is left
+;; here is the revision nitpick hands it.
 
-(defun nitpick-test--nul (&rest fields)
-  "Return FIELDS as git writes them with `-z': NUL after every one.
-Spelled out rather than written into the string literals, where a NUL ahead
-of a digit reads as one octal escape."
-  (mapconcat (lambda (field) (concat field "\0")) fields ""))
-
-(defun nitpick-test--git-stub (table)
-  "Return a `nitpick-tree--git-output' stub answering from TABLE.
-TABLE is an alist keyed by the git subcommand and its first switch, so one
-stub can answer the three calls a tree needs."
-  (lambda (&rest args)
-    (or (cdr (assoc (format "%s %s" (nth 0 args) (nth 1 args)) table)) "")))
-
-(ert-deftest nitpick-test-tree-parses-name-status ()
-  "A NUL-separated status and path per file."
-  (should (equal (nitpick-tree--parse-name-status
-                  (nitpick-test--nul "M" "a.el" "A" "dir/b.el"))
-                 '(("a.el" "M") ("dir/b.el" "A")))))
-
-(ert-deftest nitpick-test-tree-name-status-keeps-the-new-path-of-a-rename ()
-  "A rename names the old path then the new one; the new one is the file."
-  (should (equal (nitpick-tree--parse-name-status
-                  (nitpick-test--nul "R100" "old.el" "new.el" "M" "c.el"))
-                 '(("new.el" "R100" "old.el") ("c.el" "M")))))
-
-(ert-deftest nitpick-test-tree-name-status-of-an-empty-diff-is-empty ()
-  "Nothing changed is not a parse error."
-  (should-not (nitpick-tree--parse-name-status "")))
-
-(ert-deftest nitpick-test-tree-parses-numstat ()
-  "Counts and path share one field, TAB separated."
-  (should (equal (nitpick-tree--parse-numstat
-                  (nitpick-test--nul "3\t1\ta.el" "12\t0\tdir/b.el"))
-                 '(("a.el" 3 1) ("dir/b.el" 12 0)))))
-
-(ert-deftest nitpick-test-tree-numstat-counts-a-binary-file-as-nil ()
-  "git writes `-' for both counts of a binary file rather than a number."
-  (should (equal (nitpick-tree--parse-numstat (nitpick-test--nul "-\t-\tlogo.png"))
-                 '(("logo.png" nil nil)))))
-
-(ert-deftest nitpick-test-tree-numstat-of-a-rename-reads-the-two-paths-after-it ()
-  "A rename ends its field after the counts: the empty path is the marker."
-  (should (equal (nitpick-tree--parse-numstat
-                  ;; The counts, an empty path, then the two paths.
-                  (nitpick-test--nul "4\t2\t" "old.el" "new.el" "5\t0\tc.el"))
-                 '(("new.el" 4 2) ("c.el" 5 0)))))
-
-(ert-deftest nitpick-test-tree-changes-joins-the-status-with-the-counts ()
-  "Both git calls describe the same file; the tree wants them as one plist."
-  (nitpick-test--with-stubs
-      ((nitpick-tree--git-output
-        (nitpick-test--git-stub
-         `(("diff --name-status" . ,(nitpick-test--nul "M" "a.el"))
-           ("diff --numstat" . ,(nitpick-test--nul "3\t1\ta.el"))))))
-    (should (equal (nitpick-tree--changes "/tmp/wt" "origin/master")
-                   '((:file "a.el" :status "M" :from nil
-                      :added 3 :deleted 1 :binary nil))))))
-
-(ert-deftest nitpick-test-tree-changes-marks-a-binary-file ()
-  "Counted by neither side, but git did diff it: that is not `untracked'."
-  (nitpick-test--with-stubs
-      ((nitpick-tree--git-output
-        (nitpick-test--git-stub
-         `(("diff --name-status" . ,(nitpick-test--nul "M" "logo.png"))
-           ("diff --numstat" . ,(nitpick-test--nul "-\t-\tlogo.png"))))))
-    (should (plist-get (car (nitpick-tree--changes "/tmp/wt" "HEAD")) :binary))))
-
-(defun nitpick-test--untracked-root (contents fn)
-  "Call FN with a worktree holding an untracked `new.el' of CONTENTS."
-  (let ((root (make-temp-file "nitpick-wt" t)))
-    (unwind-protect
-        (let ((coding-system-for-write 'no-conversion))
-          (with-temp-file (expand-file-name "new.el" root) (insert contents))
-          (funcall fn root))
-      (delete-directory root t))))
-
-(defun nitpick-test--untracked-entry (contents)
-  "Return the file plist of an untracked `new.el' holding CONTENTS."
-  (nitpick-test--untracked-root
-   contents
-   (lambda (root)
-     (let ((default-directory root))
-       (nitpick-tree--untracked-entry "new.el")))))
-
-(ert-deftest nitpick-test-tree-changes-appends-the-untracked-files ()
-  "A file never added is absent from every diff, and still worth listing."
-  (let ((nitpick-tree-show-untracked t))
+(ert-deftest nitpick-test-tree-changes-resolves-a-merge-base-first ()
+  "The `...' suffix is nitpick's to resolve: diffwalk is handed a revision."
+  (let (asked)
     (nitpick-test--with-stubs
-        ((nitpick-tree--git-output
-          (nitpick-test--git-stub
-           `(("diff --name-status" . ,(nitpick-test--nul "M" "a.el"))
-             ("diff --numstat" . ,(nitpick-test--nul "3\t1\ta.el"))
-             ("ls-files --others" . ,(nitpick-test--nul "new.el"))))))
-      (nitpick-test--untracked-root
-       "one\ntwo\n"
-       (lambda (root)
-         (let ((files (nitpick-tree--changes root "HEAD")))
-           (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
-                          '("a.el" "new.el")))
-           (should (equal (plist-get (nth 1 files) :status) "?"))
-           ;; counted by the pane: git has no version of it to diff
-           (should (equal (plist-get (nth 1 files) :added) 2))))))))
+        ((magit-git-string (lambda (&rest _) "abc123"))
+         (diffwalk-changes (lambda (_root revision &optional _untracked)
+                             (setq asked revision) nil)))
+      (nitpick-tree--changes "/tmp/wt" "origin/master...")
+      (should (equal asked "abc123")))))
 
-(ert-deftest nitpick-test-tree-untracked-entry-counts-every-line-as-added ()
-  "The whole file is new, so the whole file is what it adds."
-  (let ((entry (nitpick-test--untracked-entry "a\nb\nc\n")))
-    (should (equal (plist-get entry :status) "?"))
-    (should (equal (plist-get entry :added) 3))
-    (should-not (plist-get entry :binary))))
+(ert-deftest nitpick-test-tree-changes-refuses-an-unresolvable-base ()
+  "No merge base, no file list: the pane would be of nothing."
+  (nitpick-test--with-stubs
+      ((magit-git-string (lambda (&rest _) nil))
+       (diffwalk-changes (lambda (&rest _) (error "should not be called"))))
+    (should-error (nitpick-tree--changes "/tmp/wt" "origin/master...")
+                  :type 'user-error)))
 
-(ert-deftest nitpick-test-tree-untracked-entry-counts-an-unterminated-line ()
-  "git counts a last line without a newline, and so does this."
-  (should (equal (plist-get (nitpick-test--untracked-entry "a\nb") :added) 2)))
-
-(ert-deftest nitpick-test-tree-untracked-entry-of-an-empty-file-adds-nothing ()
-  "Zero, which the label leaves off: the `?' already says the file is new."
-  (should (equal (plist-get (nitpick-test--untracked-entry "") :added) 0)))
-
-(ert-deftest nitpick-test-tree-untracked-entry-marks-a-binary-file ()
-  "A NUL in its head is git's rule; counting its bytes as lines says nothing."
-  (let ((entry (nitpick-test--untracked-entry "bits\0more\n")))
-    (should (plist-get entry :binary))
-    (should-not (plist-get entry :added))))
-
-(ert-deftest nitpick-test-tree-untracked-entry-tolerates-an-unreadable-file ()
-  "`git ls-files' lists dangling symlinks and files that are already gone."
-  (let ((entry (nitpick-tree--untracked-entry "/nitpick/does/not/exist.el")))
-    (should (equal (plist-get entry :status) "?"))
-    (should-not (plist-get entry :added))
-    (should-not (plist-get entry :binary))))
-
-(ert-deftest nitpick-test-tree-changes-can-leave-the-untracked-files-out ()
-  "The option off means only what git diffs, which is what the forge shows."
-  (let ((nitpick-tree-show-untracked nil))
+(ert-deftest nitpick-test-tree-changes-passes-the-untracked-option-on ()
+  "`nitpick-tree-show-untracked' stays nitpick's option, diffwalk's argument."
+  (let (asked)
     (nitpick-test--with-stubs
-        ((nitpick-tree--git-output
-          (nitpick-test--git-stub
-           `(("diff --name-status" . ,(nitpick-test--nul "M" "a.el"))
-             ("diff --numstat" . ,(nitpick-test--nul "3\t1\ta.el"))
-             ("ls-files --others" . ,(nitpick-test--nul "new.el"))))))
-      (should (equal (mapcar (lambda (f) (plist-get f :file))
-                             (nitpick-tree--changes "/tmp/wt" "HEAD"))
-                     '("a.el"))))))
-
-;;;; Changed-file tree: folding the paths
-
-(defun nitpick-test--shape (nodes)
-  "Return NODES as nested (NAME . CHILDREN) conses, or NAME for a file."
-  (mapcar (lambda (node)
-            (if (plist-get node :dir)
-                (cons (plist-get node :name)
-                      (nitpick-test--shape (plist-get node :children)))
-              (plist-get node :name)))
-          nodes))
-
-(ert-deftest nitpick-test-tree-build-nests-files-under-their-directories ()
-  "Files sharing a directory are one node's children, not two paths."
-  (let ((nitpick-tree-collapse-dirs nil))
-    (should (equal (nitpick-test--shape
-                    (nitpick-tree--build '((:file "src/a.el") (:file "src/b.el")
-                                           (:file "README.md"))
-                                         "/tmp/wt"))
-                   '(("src" "a.el" "b.el") "README.md")))))
-
-(ert-deftest nitpick-test-tree-build-sorts-directories-before-files ()
-  "Directories first, each group by name, as treemacs draws a real tree."
-  (let ((nitpick-tree-collapse-dirs nil))
-    (should (equal (nitpick-test--shape
-                    (nitpick-tree--build '((:file "z.el") (:file "a.el")
-                                           (:file "zz/c.el") (:file "aa/c.el"))
-                                         "/tmp/wt"))
-                   '(("aa" "c.el") ("zz" "c.el") "a.el" "z.el")))))
-
-(ert-deftest nitpick-test-tree-build-gives-a-file-its-absolute-path ()
-  "The node is visited by path, so it is the real file, not the git one."
-  (let ((node (car (nitpick-tree--build '((:file "src/a.el")) "/tmp/wt"))))
-    (should (equal (plist-get (car (plist-get node :children)) :path)
-                   "/tmp/wt/src/a.el"))))
-
-(ert-deftest nitpick-test-tree-build-collapses-a-chain-of-single-directories ()
-  "Three directories holding nothing but each other are one line."
-  (let ((nitpick-tree-collapse-dirs t))
-    (should (equal (nitpick-test--shape
-                    (nitpick-tree--build '((:file "nix/pkgs/emacs/a.el")) "/tmp/wt"))
-                   '(("nix/pkgs/emacs" "a.el"))))))
-
-(ert-deftest nitpick-test-tree-build-stops-collapsing-where-a-directory-branches ()
-  "A directory with two children is where the chain ends."
-  (let ((nitpick-tree-collapse-dirs t))
-    (should (equal (nitpick-test--shape
-                    (nitpick-tree--build '((:file "nix/pkgs/a/x.el")
-                                           (:file "nix/pkgs/b/y.el"))
-                                         "/tmp/wt"))
-                   '(("nix/pkgs" ("a" "x.el") ("b" "y.el")))))))
-
-(ert-deftest nitpick-test-tree-build-leaves-the-chain-alone-when-told-to ()
-  "The option off draws every directory on its own line."
-  (let ((nitpick-tree-collapse-dirs nil))
-    (should (equal (nitpick-test--shape
-                    (nitpick-tree--build '((:file "nix/pkgs/a.el")) "/tmp/wt"))
-                   '(("nix" ("pkgs" "a.el")))))))
-
-(ert-deftest nitpick-test-tree-collapsed-node-keeps-the-deepest-path ()
-  "The folded line stands for the last directory, so that is its path."
-  (let* ((nitpick-tree-collapse-dirs t)
-         (node (car (nitpick-tree--build '((:file "nix/pkgs/a.el")) "/tmp/wt"))))
-    (should (equal (plist-get node :path) "/tmp/wt/nix/pkgs"))))
-
-(ert-deftest nitpick-test-tree-build-rolls-counts-up-into-a-directory ()
-  "A directory carries what its whole subtree changed, at every depth."
-  (let* ((nitpick-tree-collapse-dirs nil)
-         (top (car (nitpick-tree--build
-                    '((:file "src/a.el" :added 3 :deleted 1)
-                      (:file "src/deep/b.el" :added 5 :deleted 2))
-                    "/tmp/wt")))
-         (deep (car (plist-get top :children))))
-    (should (equal (list (plist-get top :added) (plist-get top :deleted))
-                   '(8 3)))
-    (should (equal (list (plist-get deep :name)
-                         (plist-get deep :added) (plist-get deep :deleted))
-                   '("deep" 5 2)))))
-
-(ert-deftest nitpick-test-tree-build-rolls-counts-into-a-collapsed-directory ()
-  "The folded chain stands for the whole chain, so it counts for it."
-  (let* ((nitpick-tree-collapse-dirs t)
-         (node (car (nitpick-tree--build
-                     '((:file "nix/pkgs/a.el" :added 4 :deleted 6))
-                     "/tmp/wt"))))
-    (should (equal (list (plist-get node :name)
-                         (plist-get node :added) (plist-get node :deleted))
-                   '("nix/pkgs" 4 6)))))
-
-(ert-deftest nitpick-test-tree-build-counts-an-uncounted-file-as-nothing ()
-  "An untracked or binary file under a directory adds no lines to it."
-  (let* ((nitpick-tree-collapse-dirs nil)
-         (node (car (nitpick-tree--build
-                     '((:file "src/new.el" :status "?")
-                       (:file "src/logo.png" :status "M" :binary t))
-                     "/tmp/wt"))))
-    (should (equal (list (plist-get node :added) (plist-get node :deleted))
-                   '(0 0)))))
+        ((diffwalk-changes (lambda (_root _revision &optional untracked)
+                             (setq asked untracked) nil)))
+      (let ((nitpick-tree-show-untracked nil))
+        (nitpick-tree--changes "/tmp/wt" "HEAD")
+        (should-not asked))
+      (let ((nitpick-tree-show-untracked t))
+        (nitpick-tree--changes "/tmp/wt" "HEAD")
+        (should asked)))))
 
 ;;;; Changed-file tree: what a line says
 
@@ -1331,13 +1124,6 @@ stub can answer the three calls a tree needs."
   (should (equal (substring-no-properties
                   (nitpick-tree--label '(:name "src" :dir t :added 0 :deleted 0)))
                  "src")))
-
-(ert-deftest nitpick-test-tree-totals-add-up-the-counted-files ()
-  "An untracked or binary file counts as a file and adds no lines."
-  (should (equal (nitpick-tree--totals '((:file "a.el" :added 3 :deleted 1)
-                                         (:file "b.el" :added 2 :deleted 0)
-                                         (:file "new.el")))
-                 '(3 5 1))))
 
 (ert-deftest nitpick-test-tree-header-names-the-revision-and-the-totals ()
   "What is being compared, said once, where it cannot scroll away."
@@ -1919,93 +1705,6 @@ it."
   (lambda (object slot)
     (plist-get object (intern (concat ":" (symbol-name slot))))))
 
-(defmacro nitpick-test--with-diff (sections &rest body)
-  "Run BODY with `buffer' bound to a diff buffer whose root holds SECTIONS."
-  (declare (indent 1))
-  `(let ((buffer (generate-new-buffer " *nitpick-test-diff*")))
-     (unwind-protect
-         (nitpick-test--with-stubs ((nitpick--oref (nitpick-test--oref-stub)))
-           (with-current-buffer buffer
-             (setq-local magit-root-section
-                         (nitpick-test--section 'diffbuf nil 1 ,sections)))
-           ,@body)
-       (kill-buffer buffer))))
-
-(defun nitpick-test--starts (sections)
-  "Return the positions SECTIONS start at."
-  (mapcar (lambda (section) (plist-get section :start)) sections))
-
-(defun nitpick-test--sections-of (buffer node)
-  "Return the sections of BUFFER's diff that NODE covers."
-  (nitpick-tree--node-sections
-   (nitpick-tree--file-sections buffer) node "/tmp/wt"))
-
-(ert-deftest nitpick-test-tree-sections-of-a-file-are-the-one-named-by-it ()
-  "A file is revealed through the section git wrote for it, and no other."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "src/a.el" 10)
-            (nitpick-test--section 'file "src/b.el" 20))
-    (should (equal (nitpick-test--starts
-                    (nitpick-test--sections-of buffer '(:file "src/b.el")))
-                   '(20)))))
-
-(ert-deftest nitpick-test-tree-sections-of-a-directory-are-its-whole-subtree ()
-  "What the diff is narrowed to: the subtree alone, in the order git wrote it."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "docs/x.md" 10)
-            (nitpick-test--section 'file "src/a.el" 20)
-            (nitpick-test--section 'file "src/sub/c.el" 30)
-            (nitpick-test--section 'file "src/b.el" 40))
-    (should (equal (nitpick-test--starts
-                    (nitpick-test--sections-of
-                     buffer '(:dir t :path "/tmp/wt/src")))
-                   '(20 30 40)))))
-
-(ert-deftest nitpick-test-tree-sections-of-a-directory-match-whole-names ()
-  "`src' is not the directory of `srcfoo/a.el': the prefix ends in a slash."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "srcfoo/a.el" 10))
-    (should-not (nitpick-test--sections-of
-                 buffer '(:dir t :path "/tmp/wt/src")))))
-
-(ert-deftest nitpick-test-tree-sections-ignore-anything-but-a-file ()
-  "The diffstat names the same files; its sections are not where they start."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'diffstat "src/a.el" 5)
-            (nitpick-test--section 'file "src/a.el" 40))
-    (should (equal (nitpick-test--starts
-                    (nitpick-test--sections-of buffer '(:file "src/a.el")))
-                   '(40)))))
-
-(ert-deftest nitpick-test-tree-sections-of-a-file-not-in-the-diff-are-none ()
-  "A pane read before the last commit lists files the diff no longer has."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "src/a.el" 10))
-    (should-not (nitpick-test--sections-of buffer '(:file "src/gone.el")))))
-
-(ert-deftest nitpick-test-tree-sections-of-a-subtree-are-one-run ()
-  "Which is what narrowing needs: git orders a diff by path."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "docs/x.md" 10)
-            (nitpick-test--section 'file "src/a.el" 20)
-            (nitpick-test--section 'file "src/b.el" 30))
-    (let ((node '(:dir t :path "/tmp/wt/src")))
-      (should (nitpick-tree--contiguous-p
-               (nitpick-tree--file-sections buffer)
-               (nitpick-test--sections-of buffer node))))))
-
-(ert-deftest nitpick-test-tree-sections-split-by-a-foreign-file-are-not ()
-  "Rename detection can place a file outside its own directory's run, and
-Emacs cannot narrow around the hole that leaves."
-  (nitpick-test--with-diff
-      (list (nitpick-test--section 'file "src/a.el" 10)
-            (nitpick-test--section 'file "docs/x.md" 20)
-            (nitpick-test--section 'file "src/b.el" 30))
-    (let ((node '(:dir t :path "/tmp/wt/src")))
-      (should-not (nitpick-tree--contiguous-p
-                   (nitpick-tree--file-sections buffer)
-                   (nitpick-test--sections-of buffer node))))))
-
 (ert-deftest nitpick-test-tree-build-diff-asks-for-the-whole-range ()
   "One `git diff' per review, not one per file: no pathspec at all.
 The user's diff arguments are kept; the pathspec magit answers with - its
@@ -2088,10 +1787,11 @@ a review has to read."
                     nitpick-tree--revision "master")
         (nitpick-test--with-stubs
             ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
              (magit-section-show (lambda (section) (setq shown section)))
              (nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (nitpick-tree--file-sections (lambda (&rest _) nil))
-             (nitpick-tree--node-sections
+             (diffwalk-file-sections (lambda (&rest _) nil))
+             (diffwalk-node-sections
               (lambda (&rest _)
                 (list (nitpick-test--section 'file "a.el" 120)))))
           (let ((nitpick-tree-narrow nil))
@@ -2112,10 +1812,11 @@ a review has to read."
                     nitpick-tree--revision "master")
         (nitpick-test--with-stubs
             ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
              (magit-section-show #'ignore)
              (nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (nitpick-tree--file-sections (lambda (&rest _) nil))
-             (nitpick-tree--node-sections
+             (diffwalk-file-sections (lambda (&rest _) nil))
+             (diffwalk-node-sections
               (lambda (&rest _)
                 (list (nitpick-test--section 'file "a.el" 1 nil 1)))))
           (nitpick-tree--reveal '(:file "a.el" :status "M"))
@@ -2133,8 +1834,8 @@ a review has to read."
                     nitpick-tree--revision "master")
         (nitpick-test--with-stubs
             ((nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (nitpick-tree--file-sections (lambda (&rest _) nil))
-             (nitpick-tree--node-sections (lambda (&rest _) nil))
+             (diffwalk-file-sections (lambda (&rest _) nil))
+             (diffwalk-node-sections (lambda (&rest _) nil))
              (message (lambda (fmt &rest args)
                         (setq said (apply #'format fmt args)))))
           (nitpick-tree--reveal '(:file "gone.el" :status "M"))
@@ -2156,6 +1857,7 @@ buffer of 300 characters."
                     nitpick-tree--revision "master")
         (nitpick-test--with-stubs
             ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
              (magit-section-show #'ignore)
              (nitpick-tree--ensure-diff (lambda (&rest _) diff)))
           (let ((nitpick-tree-narrow narrow))
@@ -2241,7 +1943,7 @@ buffer of 300 characters."
             (setq-local nitpick-tree--root "/tmp/wt"
                         nitpick-tree--revision "master")
             (nitpick-test--with-stubs
-                ((nitpick-tree--git-output
+                ((diffwalk-git-output
                   (lambda (&rest called) (setq args called) "+added\n"))
                  (nitpick-tree--ensure-diff
                   (lambda (&rest _) (error "the range diff has no untracked file"))))
@@ -2259,7 +1961,7 @@ buffer of 300 characters."
   "`--no-index' prints nothing at all for a file with no lines in it."
   (unwind-protect
       (nitpick-test--with-stubs
-          ((nitpick-tree--git-output (lambda (&rest _) "")))
+          ((diffwalk-git-output (lambda (&rest _) "")))
         (with-current-buffer (nitpick-tree--untracked-diff "new.el" "/tmp/wt")
           (should (string-match-p "new.el is empty" (buffer-string)))))
     (let ((buffer (get-buffer nitpick-tree-untracked-buffer-name)))
@@ -2637,6 +2339,7 @@ at the first line, so the counting functions walk real text."
   (let ((hunk (nitpick-test--hunk :combined nil)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (nitpick-test--on-line "+added\n-removed\n context\n" 1
         (should (eq (nitpick--visit-line-side) 'new)))
@@ -2656,6 +2359,7 @@ at the first line, so the counting functions walk real text."
   (let ((hunk (nitpick-test--hunk :combined nil)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (nitpick-test--on-line "@@ -1,2 +1,3 @@\n+added\n" 1
         (should (eq (nitpick--visit-line-side) 'both))))))
@@ -2687,6 +2391,7 @@ reads - left empty."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (let ((text nitpick-test--conflict-body))
         ;; In both parents.
@@ -2711,6 +2416,7 @@ reads - left empty."
                                   :content 1)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (nitpick-test--on-line " -only theirs had it\n" 1
         (should (equal (nitpick--visit-line-side) '(parent . 2)))))))
@@ -2747,6 +2453,7 @@ which answers a stage with an empty buffer."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk))
          (magit--file-index-stages
           (lambda (_) '(("100644" "baseoid" "1\tf.txt")
@@ -2763,6 +2470,7 @@ which answers a stage with an empty buffer."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk))
          (magit--file-index-stages (lambda (_) nil))
          (magit-git-string (lambda (&rest args)
@@ -2827,6 +2535,7 @@ which answers a stage with an empty buffer."
         (asked nil))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk))
          (magit-diff-hunk-line (lambda (_section goto-from)
                                  (setq asked goto-from)
@@ -2843,6 +2552,7 @@ the result by every line no parent is missing."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (let ((text nitpick-test--conflict-body))
         ;; Ours is top/OURS/bottom.
@@ -2866,6 +2576,7 @@ the result by every line no parent is missing."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk)))
       (should-not (nitpick--visit-line 'old)))))
 
@@ -2974,6 +2685,7 @@ the result by every line no parent is missing."
   (let ((hunk (nitpick-test--conflict-hunk)))
     (nitpick-test--with-stubs
         ((nitpick--oref (nitpick-test--oref-stub))
+         (diffwalk--oref (nitpick-test--oref-stub))
          (magit-diff--hunk-section (lambda () hunk))
          (magit--file-index-stages
           (lambda (_) '(("100644" "baseoid" "1\tf.txt")
@@ -3030,7 +2742,8 @@ and it asks the same mapper the diff keys use, from the file's heading."
       (with-current-buffer diff (insert "diff\n"))
       (nitpick-test--with-stubs
           ((nitpick--oref (nitpick-test--oref-stub))
-           (nitpick-tree--file-sections
+         (diffwalk--oref (nitpick-test--oref-stub))
+           (diffwalk-file-sections
             (lambda (&rest _)
               (list (nitpick-test--section 'file "a.el" 1))))
            (nitpick--visit-line (lambda (side)
@@ -3121,7 +2834,7 @@ worked out before another buffer is switched to - which is where it lands."
   (unwind-protect
       (let ((opened nil))
         (nitpick-test--with-stubs
-            ((nitpick-tree--git-output (lambda (&rest _) "+added\n"))
+            ((diffwalk-git-output (lambda (&rest _) "+added\n"))
              (find-file-noselect (lambda (f &rest _)
                                    (setq opened f)
                                    (current-buffer)))
@@ -3133,90 +2846,6 @@ worked out before another buffer is switched to - which is where it lands."
       (when buffer (kill-buffer buffer)))))
 
 ;;;; Reading the diff out of a patch
-
-(defun nitpick-test--washed (value &rest props)
-  "Return a stand-in for a washed file section holding VALUE and PROPS.
-The slots `nitpick-tree--diff-changes' reads, which are not the ones the
-sections built by `nitpick-test--section' carry."
-  (append (list :type 'file :value value) props))
-
-(defmacro nitpick-test--with-sections (sections &rest body)
-  "Run BODY with SECTIONS standing in for the washed diff's file sections."
-  (declare (indent 1))
-  `(nitpick-test--with-stubs
-       ((nitpick--oref (nitpick-test--oref-stub))
-        (nitpick-tree--file-sections (lambda (_buffer) ,sections)))
-     ,@body))
-
-(ert-deftest nitpick-test-patch-status-reads-the-header ()
-  "`new file' and `deleted file' are what the header says instead of a letter."
-  (should (equal (nitpick-tree--patch-status "diff --git a a\nnew file mode 100644\n" nil)
-                 "A"))
-  (should (equal (nitpick-tree--patch-status
-                  "diff --git a a\ndeleted file mode 100644\n" nil)
-                 "D")))
-
-(ert-deftest nitpick-test-patch-status-of-a-rename-is-its-source ()
-  "magit keeps the old name in the section rather than in the header."
-  (should (equal (nitpick-tree--patch-status "diff --git old new\n" "old.el") "R")))
-
-(ert-deftest nitpick-test-patch-status-of-everything-else-is-modified ()
-  "Which is what git's own `--name-status' answers for a mode change too."
-  (should (equal (nitpick-tree--patch-status "diff --git a a\nindex 1..2\n" nil) "M")))
-
-(ert-deftest nitpick-test-patch-counts-the-changed-lines ()
-  "The `+' and `-' lines of the section, and nothing else in it."
-  (with-temp-buffer
-    (insert "modified   a.el\n"
-            "@@ -1,3 +1,4 @@\n"
-            " context\n"
-            "-gone\n"
-            "+new\n"
-            "+more\n")
-    (should (equal (nitpick-tree--count-changed (point-min) (point-max))
-                   '(2 . 1)))))
-
-(ert-deftest nitpick-test-patch-counts-nothing-in-an-empty-range ()
-  "A binary file has no hunks at all."
-  (with-temp-buffer
-    (insert "modified   logo.png\n")
-    (should (equal (nitpick-tree--count-changed (point-min) (point-max))
-                   '(0 . 0)))))
-
-(ert-deftest nitpick-test-patch-changes-read-the-diff-back ()
-  "The pane's file list, taken out of the sections rather than out of git."
-  (with-temp-buffer
-    (insert "modified   a.el\n@@ -1 +1 @@\n-old\n+new\n")
-    (nitpick-test--with-sections
-        (list (nitpick-test--washed
-               "a.el" :source nil :binary nil :header "diff --git a.el a.el\n"
-               :start (point-min) :end (point-max)))
-      (should (equal (nitpick-tree--diff-changes (current-buffer))
-                     '((:file "a.el" :status "M" :from nil
-                        :added 1 :deleted 1 :binary nil)))))))
-
-(ert-deftest nitpick-test-patch-changes-keep-a-renames-source ()
-  "The pane lists the new name and says where it came from."
-  (with-temp-buffer
-    (nitpick-test--with-sections
-        (list (nitpick-test--washed
-               "new.el" :source "old.el" :binary nil :header "diff --git x y\n"
-               :start (point-min) :end (point-max)))
-      (let ((change (car (nitpick-tree--diff-changes (current-buffer)))))
-        (should (equal (plist-get change :status) "R"))
-        (should (equal (plist-get change :from) "old.el"))))))
-
-(ert-deftest nitpick-test-patch-changes-count-no-binary ()
-  "Counted by neither side, the way git's own numstat leaves it."
-  (with-temp-buffer
-    (nitpick-test--with-sections
-        (list (nitpick-test--washed
-               "logo.png" :source nil :binary t :header "diff --git x x\n"
-               :start (point-min) :end (point-max)))
-      (let ((change (car (nitpick-tree--diff-changes (current-buffer)))))
-        (should (plist-get change :binary))
-        (should-not (plist-get change :added))
-        (should-not (plist-get change :deleted))))))
 
 (ert-deftest nitpick-test-patch-header-names-the-patch ()
   "And does not say `vs': what the forge diffed it against is not here."

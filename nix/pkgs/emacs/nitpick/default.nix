@@ -3,6 +3,7 @@
   trivialBuild,
   gh,
   git-pr,
+  diffwalk,
 }:
 
 # Byte-compiled without magit/forge/diff-hl in scope: those are provided by the
@@ -14,6 +15,9 @@ trivialBuild {
   version = "0.1.0";
 
   src = lib.sources.sourceFilesBySuffices ./. [ ".el" ];
+
+  # The file list, the parsing and the folding live in diffwalk.
+  packageRequires = [ diffwalk ];
 
   # `gh' must be the GitHub CLI from the top-level package set: the emacs scope
   # this is called from also has a `gh' (an elisp API library), and callPackage

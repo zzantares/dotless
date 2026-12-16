@@ -189,10 +189,11 @@
                 zed-editor
                 ;
             }
-            # Lives in the emacs package scope, not the top level, so name it
-            # by hand: `nix build .#nitpick' is what runs its test suite.
+            # Live in the emacs package scope, not the top level, so name them
+            # by hand: `nix build .#nitpick' is what runs a test suite.
             // {
               nitpick = (pkgs.emacsPackagesFor pkgs.emacs).nitpick;
+              diffwalk = (pkgs.emacsPackagesFor pkgs.emacs).diffwalk;
             }
             # macOS only: the emacs-plus patches target the NS port, and the
             # client applet compiles against the host's osacompile.

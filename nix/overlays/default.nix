@@ -112,8 +112,9 @@ in
 
   boom = final.callPackage ./../pkgs/boom { doomRev = inputs.doomemacs.rev; };
 
-  # Ship `nitpick' through the emacs package scope so any consumer can pull it
-  # in with `programs.emacs.extraPackages = epkgs: [ epkgs.nitpick ];'.
+  # Ship `nitpick' and `diffwalk' through the emacs package scope so any
+  # consumer can pull them in with
+  # `programs.emacs.extraPackages = epkgs: [ epkgs.nitpick ];'.
   emacsPackagesFor =
     emacs:
     (prev.emacsPackagesFor emacs).overrideScope (
@@ -124,6 +125,8 @@ in
           inherit (final) gh;
           inherit (final.pr-tools) git-pr;
         };
+
+        diffwalk = efinal.callPackage ./../pkgs/emacs/diffwalk { };
 
         # MELPA fetches kiwix.el from repo.or.cz, which geoblocks the UK since
         # 2025-07-25 and answers git with an HTML notice. Same commit, from the

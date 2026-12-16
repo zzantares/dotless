@@ -50,6 +50,7 @@
 ;;; Code:
 
 (require 'nitpick)
+(require 'diffwalk)
 (require 'seq)
 
 (declare-function magit-toplevel "magit-git" (&optional directory))
@@ -221,7 +222,7 @@ Given back by `nitpick-tree-close'.")
   "Revision, as picked, the pane lists the differences from.")
 
 (defvar-local nitpick-tree--items nil
-  "The pane's top-level nodes, as built by `nitpick-tree--build'.")
+  "The pane's top-level nodes, as built by `diffwalk-build'.")
 
 (defvar-local nitpick-tree--patch nil
   "The patch the pane was rendered from, or nil when git is its source.
@@ -237,134 +238,15 @@ command which leaves the point where it was reveals nothing.")
 
 ;;;; Reading the diff out of git
 
-(defun nitpick-tree--git-output (&rest args)
-  "Return the output of git ARGS as a string.
-Every caller passes `-z', so paths arrive raw: git quotes a path with odd
-characters in it in every other format, and the quoting is not undone here."
-  (with-temp-buffer
-    (apply #'magit-git-insert args)
-    (buffer-substring-no-properties (point-min) (point-max))))
-
-(defun nitpick-tree--parse-name-status (out)
-  "Parse OUT, the `-z' output of `git diff --name-status'.
-Return an alist of (PATH . STATUS), STATUS as git spells it - a letter, or a
-letter and a similarity index for a rename.  A rename names two paths, old
-then new; the new one is where the file is now, so that is the one kept, with
-the old one recorded next to it: (PATH STATUS . OLD-PATH)."
-  (let ((fields (split-string out "\0" t))
-        acc)
-    (while (cdr fields)
-      (let* ((status (pop fields))
-             (renamed (memq (aref status 0) '(?R ?C)))
-             (old (and renamed (pop fields)))
-             (path (pop fields)))
-        (push (if old (list path status old) (list path status)) acc)))
-    (nreverse acc)))
-
-(defconst nitpick-tree--numstat-re
-  "\\`\\([0-9]+\\|-\\)\t\\([0-9]+\\|-\\)\t\\(.*\\)\\'"
-  "What one `git diff --numstat -z' record looks like.
-The counts are `-' for a binary file.  The path is empty when the record is a
-rename, whose two paths follow as their own fields.")
-
-(defun nitpick-tree--parse-numstat (out)
-  "Parse OUT, the `-z' output of `git diff --numstat'.
-Return an alist of (PATH ADDED . DELETED), the counts nil for a binary file.
-
-Unlike `--name-status', a record here is not NUL-terminated field by field:
-the counts and the path share one field, except for a rename, which ends the
-field after the counts and follows it with the old and new paths.  Which is
-why the split must keep empty fields - that empty path is the only thing
-marking a rename."
-  (let ((fields (split-string out "\0"))
-        acc)
-    (while fields
-      (let ((field (pop fields)))
-        (when (string-match nitpick-tree--numstat-re field)
-          (let ((added (match-string 1 field))
-                (deleted (match-string 2 field))
-                (path (match-string 3 field)))
-            (when (equal path "")
-              (pop fields)                ; the old path
-              (setq path (or (pop fields) "")))
-            (unless (equal path "")
-              (push (list path
-                          (and (not (equal added "-")) (string-to-number added))
-                          (and (not (equal deleted "-")) (string-to-number deleted)))
-                    acc))))))
-    (nreverse acc)))
-
-(defun nitpick-tree--untracked ()
-  "Return the untracked files in `default-directory''s repository."
-  (split-string (nitpick-tree--git-output
-                 "ls-files" "--others" "--exclude-standard" "-z")
-                "\0" t))
-
-(defconst nitpick-tree--binary-head 8000
-  "Bytes of a file read to decide whether it is binary.
-What git reads for the same decision.")
-
-(defun nitpick-tree--binary-p (file)
-  "Non-nil when FILE has a NUL byte in its head, which is git's rule too."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file nil 0 nitpick-tree--binary-head)
-    (and (search-forward "\0" nil t) t)))
-
-(defun nitpick-tree--line-count (file)
-  "Return the number of lines in FILE, an unterminated last line counted.
-Which is how git counts the lines a new file adds."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
-    (count-lines (point-min) (point-max))))
-
-(defun nitpick-tree--untracked-entry (path)
-  "Return the file plist for untracked PATH, relative to `default-directory'.
-Every line of it is an added line, and the pane counts them itself: the file
-is in no diff, so git never says how long it is.  A binary one is counted as
-nothing and says `bin', the way a binary file in the diff does.
-
-A file that cannot be read is left uncounted rather than failing the pane -
-`git ls-files' listed it, and what it listed can be gone, a dangling symlink
-or another user's."
-  (condition-case nil
-      (let ((binary (nitpick-tree--binary-p path)))
-        (list :file path
-              :status "?"
-              :added (and (not binary) (nitpick-tree--line-count path))
-              :binary binary))
-    (file-error (list :file path :status "?"))))
-
 (defun nitpick-tree--changes (root revision)
   "Return a plist per file that differs between REVISION and ROOT's worktree.
-Each plist carries the repository-relative `:file', git's `:status' marker,
-the `:added' and `:deleted' line counts, and `:from' for a rename.  REVISION
-is resolved the way `nitpick-diff-hl-set-base' resolves it, trailing `...'
-included, so the pane and diff-hl always agree on what is being compared."
-  (let* ((default-directory root)
-         (base (or (nitpick--base-revision revision)
-                   (user-error "Cannot work out a merge base for %s" revision)))
-         (stats (nitpick-tree--parse-numstat
-                 (nitpick-tree--git-output "diff" "--numstat" "-z" base)))
-         (files
-          (mapcar
-           (lambda (entry)
-             (let* ((path (nth 0 entry))
-                    (stat (assoc path stats)))
-               (list :file path
-                     :status (nth 1 entry)
-                     :from (nth 2 entry)
-                     :added (nth 1 stat)
-                     :deleted (nth 2 stat)
-                     ;; git diffed it and would not say by how much.
-                     :binary (and stat (null (nth 1 stat)) (null (nth 2 stat))))))
-           (nitpick-tree--parse-name-status
-            (nitpick-tree--git-output "diff" "--name-status" "-z" base)))))
-    (append files
-            (and nitpick-tree-show-untracked
-                 (mapcar #'nitpick-tree--untracked-entry
-                         (nitpick-tree--untracked))))))
+`diffwalk-changes', with REVISION resolved the way `nitpick-diff-hl-set-base'
+resolves it, trailing `...' included, so the pane and diff-hl always agree on
+what is being compared."
+  (let ((base (or (let ((default-directory root))
+                    (nitpick--base-revision revision))
+                  (user-error "Cannot work out a merge base for %s" revision))))
+    (diffwalk-changes root base nitpick-tree-show-untracked)))
 
 ;;;; Reading the diff out of a patch
 
@@ -372,143 +254,6 @@ included, so the pane and diff-hl always agree on what is being compared."
   "Return the (OLD . NEW) revisions the pane compares, or nil.
 Nil is the ordinary pane, whose new side is the worktree."
   (and nitpick-tree--patch (plist-get nitpick-tree--patch :sides)))
-
-(defun nitpick-tree--patch-status (header source)
-  "Return git's status letter for a file section with HEADER and SOURCE.
-HEADER is the raw diff header magit kept, SOURCE the name a rename came from."
-  (cond ((and header (string-match-p "^new file" header)) "A")
-        ((and header (string-match-p "^deleted file" header)) "D")
-        (source "R")
-        (t "M")))
-
-(defun nitpick-tree--count-changed (beg end)
-  "Return (ADDED . DELETED), counting the changed lines between BEG and END.
-The headers are not in the buffer - magit keeps them in the section - so
-every `+' and `-' line between the two is a changed line."
-  (let ((added 0)
-        (deleted 0))
-    (save-excursion
-      (goto-char beg)
-      (while (< (point) end)
-        (pcase (char-after)
-          (?+ (setq added (1+ added)))
-          (?- (setq deleted (1+ deleted))))
-        (forward-line 1)))
-    (cons added deleted)))
-
-(defun nitpick-tree--diff-changes (buffer)
-  "Return a plist per file in BUFFER's washed diff.
-What `nitpick-tree--changes' returns for a revision, read back out of the
-diff instead: a patch has no revision to ask git about, and the pane and the
-diff cannot then disagree about what it holds."
-  (with-current-buffer buffer
-    (save-restriction
-      (widen)
-      (mapcar
-       (lambda (section)
-         (let* ((source (nitpick--oref section 'source))
-                (binary (nitpick--oref section 'binary))
-                (counts (and (not binary)
-                             (nitpick-tree--count-changed
-                              (nitpick--oref section 'start)
-                              (nitpick--oref section 'end)))))
-           (list :file (nitpick--oref section 'value)
-                 :status (nitpick-tree--patch-status
-                          (nitpick--oref section 'header) source)
-                 :from source
-                 :added (car counts)
-                 :deleted (cdr counts)
-                 :binary (and binary t))))
-       (nitpick-tree--file-sections buffer)))))
-
-;;;; Folding the paths into a tree
-
-(defun nitpick-tree--sort (nodes)
-  "Return NODES with the directories first, each group by name."
-  (sort nodes
-        (lambda (a b)
-          (let ((a-dir (plist-get a :dir))
-                (b-dir (plist-get b :dir)))
-            (if (eq (not a-dir) (not b-dir))
-                (string-lessp (plist-get a :name) (plist-get b :name))
-              (and a-dir t))))))
-
-(defun nitpick-tree--nodes (entries dir)
-  "Return the nodes DIR holds for ENTRIES.
-ENTRIES is a list of (SEGMENTS . FILE): the path segments still to be folded,
-and the file plist they came from.  Entries sharing a first segment are that
-segment's node - a file when nothing follows the segment, else a directory
-holding whatever the rest of the segments fold into.  A name cannot be both,
-so a group is never mixed."
-  (let (nodes)
-    (dolist (group (seq-group-by (lambda (entry) (car (car entry))) entries))
-      (let* ((name (car group))
-             (members (cdr group))
-             (path (expand-file-name name dir)))
-        (push (if (cdr (car (car members)))
-                  (list :name name :path path :dir t
-                        :children (nitpick-tree--nodes
-                                   (mapcar (lambda (entry)
-                                             (cons (cdr (car entry)) (cdr entry)))
-                                           members)
-                                   path))
-                (append (list :name name :path path :dir nil) (cdr (car members))))
-              nodes)))
-    (nitpick-tree--sort nodes)))
-
-(defun nitpick-tree--collapse (nodes)
-  "Return NODES with each chain of single-child directories folded into one.
-Depth first, so a chain of any length collapses in the one pass: by the time a
-directory is looked at, its own child has already swallowed everything below
-it."
-  (mapcar
-   (lambda (node)
-     (if (not (plist-get node :dir))
-         node
-       (let* ((children (nitpick-tree--collapse (plist-get node :children)))
-              (only (and (null (cdr children)) (car children))))
-         (if (and nitpick-tree-collapse-dirs only (plist-get only :dir))
-             (list :name (concat (plist-get node :name) "/" (plist-get only :name))
-                   :path (plist-get only :path)
-                   :dir t
-                   :children (plist-get only :children))
-           (list :name (plist-get node :name)
-                 :path (plist-get node :path)
-                 :dir t
-                 :children children)))))
-   nodes))
-
-(defun nitpick-tree--sum (nodes key)
-  "Return the sum of KEY over NODES, counting a node without one as nothing."
-  (apply #'+ (delq nil (mapcar (lambda (node) (plist-get node key)) nodes))))
-
-(defun nitpick-tree--roll-up (nodes)
-  "Return NODES with every directory carrying its subtree's line counts.
-Depth first, so a directory sums children that already hold their own
-subtree's counts.  What nothing counts - a binary file, one that could not
-be read - adds nothing, the way it adds nothing to the header's totals."
-  (mapcar
-   (lambda (node)
-     (if (not (plist-get node :dir))
-         node
-       (let ((children (nitpick-tree--roll-up (plist-get node :children))))
-         (list :name (plist-get node :name)
-               :path (plist-get node :path)
-               :dir t
-               :added (nitpick-tree--sum children :added)
-               :deleted (nitpick-tree--sum children :deleted)
-               :children children))))
-   nodes))
-
-(defun nitpick-tree--build (files root)
-  "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
-  (nitpick-tree--roll-up
-   (nitpick-tree--collapse
-    (nitpick-tree--nodes
-     (mapcar (lambda (file)
-               (cons (split-string (plist-get file :file) "/" t) file))
-             files)
-     root))))
 
 ;;;; What a node looks like
 
@@ -548,12 +293,6 @@ a letter."
             (let ((from (plist-get node :from)))
               (and from (concat " " (propertize (concat "<- " from)
                                                 'face 'nitpick-tree-status)))))))
-
-(defun nitpick-tree--totals (files)
-  "Return (COUNT ADDED DELETED) over FILES."
-  (list (length files)
-        (nitpick-tree--sum files :added)
-        (nitpick-tree--sum files :deleted)))
 
 (defun nitpick-tree--header (revision totals &optional patch)
   "Return the pane's header line for REVISION and TOTALS.
@@ -656,8 +395,8 @@ lands where `nitpick-visit-other' lands from that file's heading: on the
 change itself rather than on the first line of context above it."
   (and (buffer-live-p nitpick-tree--diff-buffer)
        (and-let* ((root nitpick-tree--root)
-                  (section (car (nitpick-tree--node-sections
-                                 (nitpick-tree--file-sections
+                  (section (car (diffwalk-node-sections
+                                 (diffwalk-file-sections
                                   nitpick-tree--diff-buffer)
                                  node root))))
          (with-current-buffer nitpick-tree--diff-buffer
@@ -922,44 +661,6 @@ after `o' put a file there."
   (or (get-buffer-window buffer)
       (nitpick-tree--display-diff buffer)))
 
-(defun nitpick-tree--file-sections (buffer)
-  "Return BUFFER's own file sections, in the order the diff wrote them.
-The diff's own, never the diffstat's: those name the same files and are
-children of the diffstat section rather than of the root."
-  (with-current-buffer buffer
-    (seq-filter
-     (lambda (section)
-       (and (eq (nitpick--oref section 'type) 'file)
-            (stringp (nitpick--oref section 'value))))
-     (and magit-root-section
-          (nitpick--oref magit-root-section 'children)))))
-
-(defun nitpick-tree--node-sections (all node root)
-  "Return the sections of ALL that NODE's changes are in, in diff order.
-A file is the one section whose value is its path - for a rename that is the
-new name, which is the one the pane lists.  A directory is every section
-under it.  Empty when the diff holds none: a pane read before the last commit
-lists files the diff no longer has."
-  (let* ((dir (plist-get node :dir))
-         (want (if dir
-                   (file-name-as-directory
-                    (file-relative-name (plist-get node :path) root))
-                 (plist-get node :file))))
-    (seq-filter
-     (lambda (section)
-       (let ((value (nitpick--oref section 'value)))
-         (if dir (string-prefix-p want value) (equal want value))))
-     all)))
-
-(defun nitpick-tree--contiguous-p (all sections)
-  "Whether SECTIONS are a run of ALL with nothing of ALL between them.
-What narrowing needs, and what git's own ordering by path gives a subtree -
-but rename detection can place a file outside its directory's run, and Emacs
-cannot narrow around a hole."
-  (let ((from (seq-position all (car sections) #'eq))
-        (to (seq-position all (car (last sections)) #'eq)))
-    (and from to (= (length sections) (1+ (- to from))))))
-
 (defun nitpick-tree--scope (sections narrow)
   "Put the first of SECTIONS at the top of the current window.
 With NARROW the window shows nothing but SECTIONS: the diff is narrowed to
@@ -1011,7 +712,7 @@ but a file a review forgot to add is the one most worth reading."
          ;; --no-index exits non-zero whenever the two files differ, which is
          ;; every time; `magit-git-debug' would report that as a failure.
          (magit-git-debug nil)
-         (text (nitpick-tree--git-output "diff" "--no-index" "--" "/dev/null" file))
+         (text (diffwalk-git-output "diff" "--no-index" "--" "/dev/null" file))
          (buffer (get-buffer-create nitpick-tree-untracked-buffer-name)))
     (with-current-buffer buffer
       (let ((inhibit-read-only t))
@@ -1055,8 +756,8 @@ point over and magit's own keys take it from there."
     (if (equal (plist-get node :status) "?")
         (nitpick-tree--reveal-untracked node root select)
       (let* ((buffer (nitpick-tree--ensure-diff root revision))
-             (all (nitpick-tree--file-sections buffer))
-             (sections (nitpick-tree--node-sections all node root))
+             (all (diffwalk-file-sections buffer))
+             (sections (diffwalk-node-sections all node root))
              (window (nitpick-tree--show buffer)))
         (cond
          ((and window sections)
@@ -1064,7 +765,7 @@ point over and magit's own keys take it from there."
             (nitpick-tree--scope
              sections
              (and nitpick-tree-narrow
-                  (nitpick-tree--contiguous-p all sections)))))
+                  (diffwalk-contiguous-p all sections)))))
          ((null sections)
           (message "%s: not in the diff - `r' re-reads it"
                    (or (plist-get node :file) (plist-get node :name)))))
@@ -1382,7 +1083,7 @@ puts it back on screen."
 
      (defun nitpick-tree--render (root revision items stats &optional patch)
        "Render ITEMS in the current buffer as the pane for ROOT and REVISION.
-STATS is what `nitpick-tree--totals' returned, for the header line.  PATCH is
+STATS is what `diffwalk-totals' returned, for the header line.  PATCH is
 the patch the pane was read from, or nil when git was."
        (treemacs-initialize nitpick-tree-root
          :with-expand-depth 'all
@@ -1674,10 +1375,11 @@ committing from is not a redraw of the pane."
                    (not (buffer-live-p nitpick-tree--diff-buffer))))
          (washed (and patch (nitpick-tree--patch-diff patch)))
          (files (if patch
-                    (nitpick-tree--diff-changes washed)
+                    (diffwalk-diff-changes washed)
                   (nitpick-tree--changes root revision)))
-         (items (nitpick-tree--build files root))
-         (stats (nitpick-tree--totals files))
+         (items (let ((diffwalk-collapse-dirs nitpick-tree-collapse-dirs))
+                  (diffwalk-build files root)))
+         (stats (diffwalk-totals files))
          (existing (get-buffer nitpick-tree-buffer-name))
          ;; Where the pane was, so a refresh does not send point back to the
          ;; top of a review being read line by line.

@@ -113,6 +113,9 @@ in
         # Batched PR reviews from Emacs; see nix/pkgs/emacs/nitpick. Its default
         # bindings are opt-in: `(nitpick-mode 1)' in your own config.
         nitpick
+
+        # nitpick's file list, parsing and folding, on its own.
+        diffwalk
       ];
   };
 
