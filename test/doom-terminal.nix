@@ -34,6 +34,7 @@ let
     "compile"
     "ghostel"
     "claude-code-ide"
+    "ai-code"
   ];
 in
 assert pkgs.lib.hasInfix "(ghostel +everywhere)" init;

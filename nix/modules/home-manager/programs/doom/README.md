@@ -7,8 +7,8 @@ Doom's own modules, Nix, and `parts/`. For everything else, read the options in
 
 ## The terminal
 
-ghostel is the only terminal: Doom's `:term` module, `SPC o t`, `SPC o T`, and
-claude-code-ide all run on it. It is an Emacs terminal powered by libghostty-vt,
+ghostel is the only terminal: Doom's `:term` module, `SPC o t`, `SPC o T`,
+claude-code-ide and ai-code all run on it. It is an Emacs terminal powered by libghostty-vt,
 the VT engine behind Ghostty, through a native module.
 
 It replaced vterm because vterm and eat both corrupt Claude Code's TUI, and the

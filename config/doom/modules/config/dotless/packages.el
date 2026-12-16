@@ -14,6 +14,8 @@
   :recipe (:host github :repo "cxa/lsp-biome"))
 (package! claude-code-ide
   :recipe (:host github :repo "manzaltu/claude-code-ide.el"))
+(package! ai-code
+  :recipe (:host github :repo "tninja/ai-code-interface.el"))
 (package! ghostel :built-in t)          ; made available by Nix
 (package! evil-ghostel :built-in t)     ; made available by Nix
 (package! kiwix :built-in t)            ; made available by Nix

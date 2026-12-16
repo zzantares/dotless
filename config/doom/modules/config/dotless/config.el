@@ -55,6 +55,7 @@
 (load! "parts/ghostel")
 (load! "parts/gptel")
 (load! "parts/claude-code-ide")
+(load! "parts/ai-code")
 (load! "parts/linear")
 (load! "parts/frames")
 (load! "parts/nitpick")
