@@ -2,10 +2,9 @@
 
 (after! ai-code
   (setopt ai-code-backends-infra-terminal-backend 'ghostel
-          ;; The Emacs MCP server is what lets the agent read unsaved buffers,
-          ;; imenu symbols and diagnostics. Only codex needs it here: Claude
-          ;; comes in through claude-code-ide, which has its own tools.
-          ai-code-mcp-agent-enabled-backends '(codex)
+          ;; The Emacs MCP server is what lets either agent read unsaved
+          ;; buffers, imenu symbols and diagnostics.
+          ai-code-mcp-agent-enabled-backends '(codex claude-code)
           ;; Assemble the prompt in a buffer first, so a region question can be
           ;; edited before it is sent.
           ai-code-use-compose-buffer t
@@ -28,4 +27,5 @@
   (map! :leader :prefix "l" :desc "Explain region" :nv "x" #'ai-code-explain)
   (map! :leader :prefix "l" :desc "Change code at region" :nv "C" #'ai-code-code-change)
   (map! :leader :prefix "l" :desc "Insert into session" :nv "i" #'ai-code-insert-menu)
-  (map! :leader :prefix "l" :desc "Toggle AI Code window" :nv "z" #'zz/ai-code-toggle))
+  (map! :leader :prefix "l" :desc "Toggle AI Code window" :nv "z" #'zz/ai-code-toggle)
+  (map! :leader :prefix "l" :desc "Switch AI Code backend" :nv "s" #'ai-code-select-backend))
