@@ -1,4 +1,4 @@
-;;; diffwalk.el --- The files a diff touches, as data -*- lexical-binding: t; -*-
+;;; diffwalk.el --- A tree of the files a diff touches, beside it -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Julio Cesar
 
@@ -6,589 +6,838 @@
 
 ;;; Commentary:
 
-;; What a tree of changed files is built out of, with no pane, no window and no
-;; review around it: git's own output parsed, a washed magit diff read back,
-;; and the paths folded into nodes carrying their subtree's counts.
+;; A side tree of the files a diff touches, glued to the diff it is of.  Moving
+;; in the tree scrolls the diff to that file, or to the subtree of the directory
+;; at point, so a diff reads by walking the tree.
 ;;
-;; Two sources answer the same shape.  `diffwalk-changes' asks git what a
-;; revision and a worktree differ by.  `diffwalk-diff-changes' reads it back out
-;; of a magit diff buffer, which is the only source a patch has.  Either way a
-;; file is a plist of `:file', `:status', `:added', `:deleted', `:binary' and
-;; `:from', and `diffwalk-build' folds a list of those into a tree.
+;; One tree per diff buffer, as many as there are diff buffers.  Each pair is an
+;; atom window, so two pairs share a frame without either taking it, and nothing
+;; here is held outside the buffer it belongs to.
 ;;
-;; A `diffwalk-source' is one place a diff comes from, holding the answers a
-;; caller needs about it: its files, its magit buffer, what to call it, and
-;; whether the buffer is its own.  A caller that holds a source never names the
-;; kind of place the diff came from.
+;; A buffer the tree was handed rather than built is borrowed: it is scrolled and
+;; expanded, never killed, never narrowed by default, and the frame it sits in is
+;; left as the user arranged it.
 ;;
-;; magit is the one dependency, and it is not in scope at build time: the user's
-;; own Emacs installs it, and a second copy would shadow that one.
+;; treemacs draws the tree, and magit holds the diff.  Neither is in scope at
+;; build time: the user's own Emacs installs them, and a second copy would shadow
+;; that one.
 
 ;;; Code:
 
 (require 'cl-lib)
-(require 'eieio)
 (require 'seq)
 (require 'subr-x)
+(require 'diffwalk-core)
 
-(declare-function magit-git-insert "magit-git" (&rest args))
+(declare-function magit-section-show "magit-section" (section))
 (declare-function magit-toplevel "magit-git" (&optional directory))
-(declare-function magit-diff-range "magit-diff" (rev-or-range &optional args files))
-(declare-function magit-diff-arguments "magit-diff" (&optional mode))
-(defvar magit-root-section)
+(declare-function diffwalk-patch-buffer-source "diffwalk-patch" (buffer))
+(declare-function treemacs-node-at-point "treemacs-core-utils" ())
+(declare-function treemacs-icon-for-dir "treemacs-icons" (path state))
+(declare-function treemacs-icon-for-file "treemacs-icons" (path))
+(declare-function treemacs-expand-extension-node "treemacs-treelib" (&optional arg))
+(declare-function treemacs-collapse-extension-node "treemacs-treelib" (&optional arg))
+;; Defined by `diffwalk--definitions', which treemacs' macros can only
+;; expand once treemacs itself is loaded.
+(declare-function diffwalk--render "diffwalk"
+                  (source diff items files narrow))
+(defvar treemacs--open-node-states)
+(defvar treemacs-position)
+(defvar treemacs-width)
+(defvar treemacs-space-between-root-nodes)
+(defvar magit-refresh-buffer-hook)
 
 ;;;; Options
 
 (defgroup diffwalk nil
-  "The files a diff touches, as data."
-  :group 'tools
+  "A tree of the files a diff touches, beside it."
+  :group 'diffwalk
   :prefix "diffwalk-")
 
-(defcustom diffwalk-collapse-dirs t
-  "Whether a chain of single-child directories is drawn as one node.
-Nil draws `nix', `pkgs' and `emacs' as three, the way a file tree does."
+(defcustom diffwalk-follow t
+  "Whether the diff follows the point as the tree is walked.
+Off, the tree is a list of files and `d' is what shows the diff of one."
   :type 'boolean
   :group 'diffwalk)
 
-;;;; Utilities
+(defcustom diffwalk-narrow nil
+  "Whether the diff is narrowed to the file or subtree at point.
+Off by default, which is what a borrowed buffer wants: a status buffer
+narrowed hides the headers and the stashes you drive it by.  `N' turns it on
+for one tree."
+  :type 'boolean
+  :group 'diffwalk)
 
-(defun diffwalk--oref (object slot)
-  "Return SLOT of OBJECT.
-Through `eieio-oref' with the slot in a variable: a literal makes the
-byte-compiler check it against magit classes it cannot see at build time."
-  (eieio-oref object slot))
+(defcustom diffwalk-width nil
+  "Columns to open a tree at, or nil to follow `treemacs-width'."
+  :type '(choice (const :tag "Follow treemacs" nil) integer)
+  :group 'diffwalk)
 
-(defun diffwalk-git-output (&rest args)
-  "Return the output of git ARGS as a string.
-Every caller passes `-z', so paths arrive raw: git quotes a path with odd
-characters in it in every other format, and the quoting is not undone here."
-  (with-temp-buffer
-    (apply #'magit-git-insert args)
-    (buffer-substring-no-properties (point-min) (point-max))))
+(defcustom diffwalk-width-increment 5
+  "Columns `diffwalk-increase-width' resizes a tree by."
+  :type 'integer
+  :group 'diffwalk)
 
-;;;; Reading the diff out of git
+(defcustom diffwalk-label-function #'diffwalk-label
+  "Function returning the text drawn after a node's icon.
+Called with the node plist.  Indirect because treemacs node types are global
+and declare one label: a consumer adding to a line has nowhere else to say
+so."
+  :type 'function
+  :group 'diffwalk)
 
-(defun diffwalk-parse-name-status (out)
-  "Parse OUT, the `-z' output of `git diff --name-status'.
-Return an alist of (PATH . STATUS), STATUS as git spells it - a letter, or a
-letter and a similarity index for a rename.  A rename names two paths, old
-then new; the new one is where the file is now, so that is the one kept, with
-the old one recorded next to it: (PATH STATUS . OLD-PATH)."
-  (let ((fields (split-string out "\0" t))
-        acc)
-    (while (cdr fields)
-      (let* ((status (pop fields))
-             (renamed (memq (aref status 0) '(?R ?C)))
-             (old (and renamed (pop fields)))
-             (path (pop fields)))
-        (push (if old (list path status old) (list path status)) acc)))
-    (nreverse acc)))
+(defcustom diffwalk-buffer-name-function #'diffwalk-buffer-name
+  "Function returning the name of the tree buffer for a source.
+Called with the `diffwalk-source'.  One buffer per diff, so the name has to
+say which diff - a single fixed name is what limits a tree to one."
+  :type 'function
+  :group 'diffwalk)
 
-(defconst diffwalk--numstat-re
-  "\\`\\([0-9]+\\|-\\)\t\\([0-9]+\\|-\\)\t\\(.*\\)\\'"
-  "What one `git diff --numstat -z' record looks like.
-The counts are `-' for a binary file.  The path is empty when the record is a
-rename, whose two paths follow as their own fields.")
+(defcustom diffwalk-open-hook nil
+  "Hook run in the tree buffer once it is drawn and on screen."
+  :type 'hook
+  :group 'diffwalk)
 
-(defun diffwalk-parse-numstat (out)
-  "Parse OUT, the `-z' output of `git diff --numstat'.
-Return an alist of (PATH ADDED . DELETED), the counts nil for a binary file.
+(defcustom diffwalk-refresh-hook nil
+  "Hook run in the tree buffer after it has been re-read."
+  :type 'hook
+  :group 'diffwalk)
 
-Unlike `--name-status', a record here is not NUL-terminated field by field:
-the counts and the path share one field, except for a rename, which ends the
-field after the counts and follows it with the old and new paths.  Which is
-why the split must keep empty fields - that empty path is the only thing
-marking a rename."
-  (let ((fields (split-string out "\0"))
-        acc)
-    (while fields
-      (let ((field (pop fields)))
-        (when (string-match diffwalk--numstat-re field)
-          (let ((added (match-string 1 field))
-                (deleted (match-string 2 field))
-                (path (match-string 3 field)))
-            (when (equal path "")
-              (pop fields)                ; the old path
-              (setq path (or (pop fields) "")))
-            (unless (equal path "")
-              (push (list path
-                          (and (not (equal added "-")) (string-to-number added))
-                          (and (not (equal deleted "-")) (string-to-number deleted)))
-                    acc))))))
-    (nreverse acc)))
+(defcustom diffwalk-close-hook nil
+  "Hook run in the tree buffer as it is closed, before its window goes."
+  :type 'hook
+  :group 'diffwalk)
 
-(defun diffwalk--untracked ()
-  "Return the untracked files in `default-directory''s repository."
-  (split-string (diffwalk-git-output
-                 "ls-files" "--others" "--exclude-standard" "-z")
-                "\0" t))
+;;;; Faces
 
-(defconst diffwalk--binary-head 8000
-  "Bytes of a file read to decide whether it is binary.
-What git reads for the same decision.")
+(defface diffwalk-insertions '((t :inherit diff-added))
+  "Face of a node's added-line count."
+  :group 'diffwalk)
 
-(defun diffwalk--binary-p (file)
-  "Non-nil when FILE has a NUL byte in its head, which is git's rule too."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file nil 0 diffwalk--binary-head)
-    (and (search-forward "\0" nil t) t)))
+(defface diffwalk-deletions '((t :inherit diff-removed))
+  "Face of a node's removed-line count."
+  :group 'diffwalk)
 
-(defun diffwalk--line-count (file)
-  "Return the number of lines in FILE, an unterminated last line counted.
-Which is how git counts the lines a new file adds."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
-    (count-lines (point-min) (point-max))))
+(defface diffwalk-status '((t :inherit shadow))
+  "Face of a node's status marker, and of what a rename came from."
+  :group 'diffwalk)
 
-(defun diffwalk-untracked-entry (path)
-  "Return the file plist for untracked PATH, relative to `default-directory'.
-Every line of it is an added line, and it is counted here: the file is in no
-diff, so git never says how long it is.  A binary one is counted as nothing
-and says `bin', the way a binary file in the diff does.
+(defface diffwalk-header '((t :inherit font-lock-constant-face))
+  "Face of what the header line says the tree is of."
+  :group 'diffwalk)
 
-A file that cannot be read is left uncounted rather than failing the caller -
-`git ls-files' listed it, and what it listed can be gone, a dangling symlink
-or another user's."
-  (condition-case nil
-      (let ((binary (diffwalk--binary-p path)))
-        (list :file path
-              :status "?"
-              :added (and (not binary) (diffwalk--line-count path))
-              :binary binary))
-    (file-error (list :file path :status "?"))))
+;;;; What a line says
 
-(defun diffwalk-changes (root revision &optional untracked)
-  "Return a plist per file that differs between REVISION and ROOT's worktree.
-Each plist carries the repository-relative `:file', git's `:status' marker,
-the `:added' and `:deleted' line counts, and `:from' for a rename.  REVISION
-is passed to git as given, so a caller that resolves a merge base resolves it
-before calling.  With UNTRACKED the untracked files are listed too."
-  (let* ((default-directory root)
-         (stats (diffwalk-parse-numstat
-                 (diffwalk-git-output "diff" "--numstat" "-z" revision)))
-         (files
-          (mapcar
-           (lambda (entry)
-             (let* ((path (nth 0 entry))
-                    (stat (assoc path stats)))
-               (list :file path
-                     :status (nth 1 entry)
-                     :from (nth 2 entry)
-                     :added (nth 1 stat)
-                     :deleted (nth 2 stat)
-                     ;; git diffed it and would not say by how much.
-                     :binary (and stat (null (nth 1 stat)) (null (nth 2 stat))))))
-           (diffwalk-parse-name-status
-            (diffwalk-git-output "diff" "--name-status" "-z" revision)))))
-    (append files
-            (and untracked
-                 (mapcar #'diffwalk-untracked-entry (diffwalk--untracked))))))
+(defun diffwalk--counts (node)
+  "Return NODE's line counts as a string, empty when it has none.
+A binary file says so instead: git diffs it without ever saying by how much."
+  (let ((added (plist-get node :added))
+        (deleted (plist-get node :deleted)))
+    (if (plist-get node :binary)
+        (propertize " bin" 'face 'diffwalk-status)
+      (concat (and added (> added 0)
+                   (concat " " (propertize (format "+%d" added)
+                                           'face 'diffwalk-insertions)))
+              (and deleted (> deleted 0)
+                   (concat " " (propertize (format "-%d" deleted)
+                                           'face 'diffwalk-deletions)))))))
 
-;;;; Reading the diff out of a magit buffer
+(defun diffwalk--marker (node)
+  "Return NODE's status marker, empty for a plain modification.
+`M' is most of any diff, so drawing it on every line says nothing the counts
+do not.  Anything else - added, deleted, renamed, untracked - gets a letter."
+  (let ((status (plist-get node :status)))
+    (if (or (null status) (equal status "M"))
+        ""
+      (concat " " (propertize (substring status 0 1)
+                              'face 'diffwalk-status)))))
 
-(defun diffwalk-file-sections (buffer &optional parent)
-  "Return PARENT's own file sections, in the order the diff wrote them.
-PARENT defaults to BUFFER's root section, whose own children they are in a
-diff or a revision buffer.  A status or a stash buffer keeps them one level
-down instead, under the group sections `diffwalk-group-sections' finds.
+(defun diffwalk-label (node)
+  "Return the text drawn after NODE's icon."
+  (if (plist-get node :dir)
+      (concat (propertize (plist-get node :name) 'face 'treemacs-directory-face)
+              (diffwalk--counts node))
+    (concat (propertize (plist-get node :name) 'face 'treemacs-file-face)
+            (diffwalk--marker node)
+            (diffwalk--counts node)
+            (let ((from (plist-get node :from)))
+              (and from (concat " " (propertize (concat "<- " from)
+                                                'face 'diffwalk-status)))))))
 
-The diff's own, never the diffstat's: those name the same files and are
-children of the diffstat section rather than of the root."
-  (with-current-buffer buffer
-    (let ((parent (or parent magit-root-section)))
-      (seq-filter
-       (lambda (section)
-         (and (eq (diffwalk--oref section 'type) 'file)
-              (stringp (diffwalk--oref section 'value))))
-       (and parent (diffwalk--oref parent 'children))))))
+(defun diffwalk--header (label totals)
+  "Return the header line for LABEL and TOTALS."
+  (let ((count (nth 0 totals)))
+    (concat " " (propertize label 'face 'diffwalk-header)
+            (format "  %d file%s" count (if (= count 1) "" "s"))
+            (propertize (format " +%d" (nth 1 totals))
+                        'face 'diffwalk-insertions)
+            (propertize (format " -%d" (nth 2 totals))
+                        'face 'diffwalk-deletions))))
 
-(defun diffwalk-node-sections (all node root)
-  "Return the sections of ALL that NODE's changes are in, in diff order.
-A file is the one section whose value is its path - for a rename that is the
-new name, which is the one a tree lists.  A directory is every section under
-it.  Empty when the diff holds none: a tree read before the last commit lists
-files the diff no longer has."
-  (let* ((dir (plist-get node :dir))
-         (want (if dir
-                   (file-name-as-directory
-                    (file-relative-name (plist-get node :path) root))
-                 (plist-get node :file))))
-    (seq-filter
-     (lambda (section)
-       (let ((value (diffwalk--oref section 'value)))
-         (if dir (string-prefix-p want value) (equal want value))))
-     all)))
+(defun diffwalk-buffer-name (source)
+  "Return the tree buffer name for SOURCE."
+  (format "*diffwalk: %s*" (diffwalk-source-label source)))
 
-(defun diffwalk-contiguous-p (all sections)
-  "Whether SECTIONS are a run of ALL with nothing of ALL between them.
-What narrowing needs, and what git's own ordering by path gives a subtree -
-but rename detection can place a file outside its directory's run, and Emacs
-cannot narrow around a hole."
-  (let ((from (seq-position all (car sections) #'eq))
-        (to (seq-position all (car (last sections)) #'eq)))
-    (and from to (= (length sections) (1+ (- to from))))))
+;;;; State
+;;
+;; All of it buffer-local, which is what lets there be more than one tree.  Set
+;; from `:and-do', which runs after `treemacs-mode' has wiped the buffer's
+;; locals and before the first `:children' call reads them back.
 
-(defun diffwalk-patch-status (header source)
-  "Return git's status letter for a file section with HEADER and SOURCE.
-HEADER is the raw diff header magit kept, SOURCE the name a rename came from."
-  (cond ((and header (string-match-p "^new file" header)) "A")
-        ((and header (string-match-p "^deleted file" header)) "D")
-        (source "R")
-        (t "M")))
+(defvar-local diffwalk--source nil
+  "The `diffwalk-source' this tree was drawn from.")
 
-(defun diffwalk--count-changed (beg end)
-  "Return (ADDED . DELETED), counting the changed lines between BEG and END.
-The headers are not in the buffer - magit keeps them in the section - so
-every `+' and `-' line between the two is a changed line."
-  (let ((added 0)
-        (deleted 0))
-    (save-excursion
-      (goto-char beg)
-      (while (< (point) end)
-        (pcase (char-after)
-          (?+ (setq added (1+ added)))
-          (?- (setq deleted (1+ deleted))))
-        (forward-line 1)))
-    (cons added deleted)))
+(defvar-local diffwalk--diff-buffer nil
+  "The magit buffer this tree navigates.")
 
-(defun diffwalk-diff-changes (buffer &optional parent group)
-  "Return a plist per file in BUFFER's washed diff.
-What `diffwalk-changes' returns for a revision, read back out of the diff
-instead: a patch has no revision to ask git about, and the tree and the diff
-cannot then disagree about what it holds.
+(defvar-local diffwalk--items nil
+  "The tree's top-level nodes, as `diffwalk-build' returned them.")
 
-PARENT is the section whose files to read, BUFFER's root by default.  GROUP
-names the group they belong to, and is carried on every file: a status buffer
-holds the same path twice, and the two are not one file."
-  (with-current-buffer buffer
-    (save-restriction
-      (widen)
-      (mapcar
-       (lambda (section)
-         (let* ((source (diffwalk--oref section 'source))
-                (binary (diffwalk--oref section 'binary))
-                (counts (and (not binary)
-                             (diffwalk--count-changed
-                              (diffwalk--oref section 'start)
-                              (diffwalk--oref section 'end)))))
-           (list :file (diffwalk--oref section 'value)
-                 :status (diffwalk-patch-status
-                          (diffwalk--oref section 'header) source)
-                 :from source
-                 :added (car counts)
-                 :deleted (cdr counts)
-                 :binary (and binary t)
-                 :group group)))
-       (diffwalk-file-sections buffer parent)))))
+(defvar-local diffwalk--files nil
+  "The file plists the nodes were built from.")
 
-;;;; The groups a status or a stash buffer keeps its files under
+(defvar-local diffwalk--narrow nil
+  "Whether this tree narrows the diff, as opposed to scrolling it.")
 
-(defun diffwalk--section-heading (section)
-  "Return the first line of SECTION, which is the heading magit wrote."
-  (save-excursion
-    (goto-char (diffwalk--oref section 'start))
-    (string-trim (buffer-substring-no-properties
-                  (line-beginning-position) (line-end-position)))))
+(defvar-local diffwalk--followed nil
+  "Key of the node the diff was last scrolled to.
+So that the several commands a keystroke runs reveal it once, and so that a
+command which leaves the point where it was reveals nothing.")
 
-(defconst diffwalk--group-types '(unstaged staged untracked tracked)
-  "Section types a status buffer groups its files under.
-Named rather than read off the heading, whose wording carries a file count
-that changes on every refresh - and a group's name is a node's key.")
+(defvar-local diffwalk--width nil
+  "Total width this tree was last given, or nil for the option.")
 
-(defun diffwalk-group-name (section)
-  "Return what to call SECTION as a group.
-Its type where magit has one for the job, else its heading: a stash buffer
-groups under sections of type `commit', whose heading is `Staged',
-`Unstaged' or `Untracked files' and carries no count."
-  (let ((type (diffwalk--oref section 'type)))
-    (if (memq type diffwalk--group-types)
-        (capitalize (symbol-name type))
-      (let ((heading (diffwalk--section-heading section)))
-        (if (string-empty-p heading) (symbol-name type) heading)))))
+(defvar-local diffwalk--pane nil
+  "In a diff buffer, the tree buffer navigating it.
+How a second `diffwalk' finds the tree a buffer already has rather than
+drawing a second one.")
 
-(defun diffwalk-group-sections (buffer)
-  "Return BUFFER's group sections as (NAME . SECTION), in the order written.
-A group is a child of the root holding file sections of its own, which is
-what a status buffer's `unstaged' and `staged' are, and what a stash
-buffer's per-commit sections are.  Nil in a diff or a revision buffer, whose
-files are the root's own children."
-  (with-current-buffer buffer
-    (delq nil
-          (mapcar
-           (lambda (section)
-             (and (diffwalk-file-sections buffer section)
-                  (cons (diffwalk-group-name section) section)))
-           (and magit-root-section
-                (diffwalk--oref magit-root-section 'children))))))
+;;;; The pair of windows
 
-(defun diffwalk-grouped-p (buffer)
-  "Whether BUFFER keeps its files under groups rather than at its root."
-  (and (null (diffwalk-file-sections buffer))
-       (diffwalk-group-sections buffer)
+(defun diffwalk--tree-buffer-p (buffer)
+  "Whether BUFFER is a live tree."
+  (and (bufferp buffer) (buffer-live-p buffer)
+       (buffer-local-value 'diffwalk--source buffer)
        t))
 
-(defun diffwalk-group-changes (buffer)
-  "Return a plist per file in every one of BUFFER's groups, groups included.
-The same path under two groups is two files, each carrying the `:group' it
-was read from: they are two diffs of it, and a tree line stands for one
-section."
-  (seq-mapcat
-   (lambda (group)
-     (diffwalk-diff-changes buffer (cdr group) (car group)))
-   (diffwalk-group-sections buffer)))
+(defun diffwalk--pane-of (buffer)
+  "Return the live tree navigating BUFFER, or nil."
+  (and (buffer-live-p buffer)
+       (let ((pane (buffer-local-value 'diffwalk--pane buffer)))
+         (and (diffwalk--tree-buffer-p pane) pane))))
 
-;;;; Folding the paths into a tree
+(defun diffwalk--window (&optional buffer)
+  "Return the window showing tree BUFFER on this frame, or nil."
+  (let ((buffer (or buffer (current-buffer))))
+    (and (buffer-live-p buffer) (get-buffer-window buffer))))
 
-(defun diffwalk--sort (nodes)
-  "Return NODES with the directories first, each group by name."
-  (sort nodes
-        (lambda (a b)
-          (let ((a-dir (plist-get a :dir))
-                (b-dir (plist-get b :dir)))
-            (if (eq (not a-dir) (not b-dir))
-                (string-lessp (plist-get a :name) (plist-get b :name))
-              (and a-dir t))))))
+(defun diffwalk--diff-window ()
+  "Return the window showing this tree's diff, or nil.
+Looked up by buffer rather than through the atom: the atom is what keeps the
+pair together when windows are split and deleted, not how it is found."
+  (and (buffer-live-p diffwalk--diff-buffer)
+       (get-buffer-window diffwalk--diff-buffer)))
 
-(defun diffwalk--nodes (entries dir)
-  "Return the nodes DIR holds for ENTRIES.
-ENTRIES is a list of (SEGMENTS . FILE): the path segments still to be folded,
-and the file plist they came from.  Entries sharing a first segment are that
-segment's node - a file when nothing follows the segment, else a directory
-holding whatever the rest of the segments fold into.  A name cannot be both,
-so a group is never mixed."
-  (let (nodes)
-    (dolist (group (seq-group-by (lambda (entry) (car (car entry))) entries))
-      (let* ((name (car group))
-             (members (cdr group))
-             (path (expand-file-name name dir)))
-        (push (if (cdr (car (car members)))
-                  (list :name name :path path :dir t
-                        :children (diffwalk--nodes
-                                   (mapcar (lambda (entry)
-                                             (cons (cdr (car entry)) (cdr entry)))
-                                           members)
-                                   path))
-                (append (list :name name :path path :dir nil) (cdr (car members))))
-              nodes)))
-    (diffwalk--sort nodes)))
+(defun diffwalk--wanted-width ()
+  "Columns to display the tree at: its last resize, or the option."
+  (or diffwalk--width
+      diffwalk-width
+      (if (boundp 'treemacs-width) treemacs-width 40)))
 
-(defun diffwalk--collapse (nodes)
-  "Return NODES with each chain of single-child directories folded into one.
-Depth first, so a chain of any length collapses in the one pass: by the time a
-directory is looked at, its own child has already swallowed everything below
-it."
-  (mapcar
-   (lambda (node)
-     (if (not (plist-get node :dir))
-         node
-       (let* ((children (diffwalk--collapse (plist-get node :children)))
-              (only (and (null (cdr children)) (car children))))
-         (if (and diffwalk-collapse-dirs only (plist-get only :dir))
-             (list :name (concat (plist-get node :name) "/" (plist-get only :name))
-                   :path (plist-get only :path)
-                   :dir t
-                   :children (plist-get only :children))
-           (list :name (plist-get node :name)
-                 :path (plist-get node :path)
-                 :dir t
-                 :children children)))))
-   nodes))
+(defun diffwalk--display (buffer diff-window)
+  "Show tree BUFFER beside DIFF-WINDOW as one atom, and return its window.
+An atom so the two are one window for splitting and deletion, which is what
+keeps a second pair on the frame from landing between them."
+  (or (get-buffer-window buffer)
+      (display-buffer-in-atom-window
+       buffer
+       `((window . ,diff-window)
+         (side . ,(if (boundp 'treemacs-position) treemacs-position 'left))
+         (window-width . ,(diffwalk--wanted-width))
+         (dedicated . t)))))
 
-(defun diffwalk-sum (nodes key)
-  "Return the sum of KEY over NODES, counting a node without one as nothing."
-  (apply #'+ (delq nil (mapcar (lambda (node) (plist-get node key)) nodes))))
+(defun diffwalk--unatom (window)
+  "Take WINDOW and its atom siblings out of their atom.
+`delete-window' refuses a member of an atom whose root is the frame's root
+window, which one pair alone always is.  Undoing the atom first is what lets
+a tree close without taking its diff with it."
+  (let ((parent (window-parent window)))
+    (when parent
+      (set-window-parameter parent 'window-atom nil)
+      (dolist (sibling (window-list nil 'nomini))
+        (when (eq (window-parent sibling) parent)
+          (set-window-parameter sibling 'window-atom nil))))))
 
-(defun diffwalk--roll-up (nodes)
-  "Return NODES with every directory carrying its subtree's line counts.
-Depth first, so a directory sums children that already hold their own
-subtree's counts.  What nothing counts - a binary file, one that could not
-be read - adds nothing, the way it adds nothing to the totals."
-  (mapcar
-   (lambda (node)
-     (if (not (plist-get node :dir))
-         node
-       (let ((children (diffwalk--roll-up (plist-get node :children))))
-         (list :name (plist-get node :name)
-               :path (plist-get node :path)
-               :dir t
-               :added (diffwalk-sum children :added)
-               :deleted (diffwalk-sum children :deleted)
-               :children children))))
-   nodes))
+;;;; The diff beside it
 
-(defun diffwalk--build-flat (files root)
-  "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
-  (diffwalk--roll-up
-   (diffwalk--collapse
-    (diffwalk--nodes
-     (mapcar (lambda (file)
-               (cons (split-string (plist-get file :file) "/" t) file))
-             files)
-     root))))
+(defun diffwalk--show ()
+  "Make sure this tree's diff is on screen, and return its window."
+  (or (diffwalk--diff-window)
+      (and (buffer-live-p diffwalk--diff-buffer)
+           (display-buffer diffwalk--diff-buffer))))
 
-(defun diffwalk--tag-group (nodes group)
-  "Return NODES with GROUP on every one of them, at every depth.
-A node's key is its path, and two groups hold the same paths: without the
-group on the directories between, `src' under Staged and `src' under
-Unstaged are one key."
-  (mapcar
-   (lambda (node)
-     (let ((node (plist-put (copy-sequence node) :group group)))
-       (if (plist-get node :dir)
-           (plist-put node :children
-                      (diffwalk--tag-group (plist-get node :children) group))
-         node)))
-   nodes))
+(defun diffwalk--scope (sections narrow)
+  "Put the first of SECTIONS at the top of the current window.
+With NARROW the window shows nothing but SECTIONS: the diff is narrowed to
+the span they cover, which for a directory is its subtree alone.  Expanded
+first either way - magit draws a deleted file collapsed, and that is a file
+worth reading."
+  (widen)
+  (if narrow
+      (progn (mapc #'magit-section-show sections)
+             (narrow-to-region (diffwalk--oref (car sections) 'start)
+                               (diffwalk--oref (car (last sections)) 'end)))
+    (magit-section-show (car sections)))
+  (goto-char (diffwalk--oref (car sections) 'start))
+  (recenter 0))
 
-(defun diffwalk--group-order (files)
-  "Return the groups FILES name, in the order they first appear.
-Which is the order magit wrote them in, `seq-group-by' having its own."
-  (let (order)
-    (dolist (file files (nreverse order))
-      (let ((group (plist-get file :group)))
-        (unless (member group order)
-          (push group order))))))
+(defun diffwalk--widen ()
+  "Give this tree's diff its whole range back, if it is narrowed."
+  (when (buffer-live-p diffwalk--diff-buffer)
+    (with-current-buffer diffwalk--diff-buffer
+      (widen))))
 
-(defun diffwalk--build-grouped (files root)
-  "Return one top-level node per group of FILES, each holding its own tree.
-A folded group still says what is under it: its counts are its subtree's."
-  (mapcar
-   (lambda (group)
-     (let ((children
-            (diffwalk--tag-group
-             (diffwalk--build-flat
-              (seq-filter (lambda (file) (equal (plist-get file :group) group))
-                          files)
-              root)
-             group)))
-       (list :name group
-             :path root
-             :dir t
-             :group group
-             :added (diffwalk-sum children :added)
-             :deleted (diffwalk-sum children :deleted)
-             :children children)))
-   (diffwalk--group-order files)))
+(defun diffwalk--node-at-point ()
+  "Return the node plist of the tree's current line, or nil."
+  (let ((btn (treemacs-node-at-point)))
+    (and btn (get-text-property btn :diffwalk-node))))
 
-(defun diffwalk-build (files root)
-  "Return the tree ROOT's FILES fold into, as a list of top-level nodes.
-Files carrying a `:group' fold into one node per group, with their own tree
-under each: a status buffer holds the same path under Staged and under
-Unstaged, and those are two lines."
-  (if (seq-some (lambda (file) (plist-get file :group)) files)
-      (diffwalk--build-grouped files root)
-    (diffwalk--build-flat files root)))
+(defun diffwalk--node-key (node)
+  "Return NODE's key: its path, under its group where it has one.
+A status buffer holds the same path under Staged and under Unstaged, and
+those are two lines pointing at two sections."
+  (let ((group (plist-get node :group))
+        (path (plist-get node :path)))
+    (if group (cons group path) path)))
 
-(defun diffwalk-totals (files)
-  "Return (COUNT ADDED DELETED) over FILES."
-  (list (length files)
-        (diffwalk-sum files :added)
-        (diffwalk-sum files :deleted)))
+(defun diffwalk--group-section (node)
+  "Return the section NODE's group is under, or nil for an ungrouped tree."
+  (let ((group (plist-get node :group)))
+    (and group
+         (cdr (assoc group (diffwalk-group-sections diffwalk--diff-buffer))))))
 
-;;;; The source protocol
+(defun diffwalk--sections (node)
+  "Return the sections of this tree's diff that NODE covers."
+  (let* ((buffer diffwalk--diff-buffer)
+         (root (diffwalk-source-root diffwalk--source))
+         (parent (diffwalk--group-section node))
+         (all (diffwalk-file-sections buffer parent)))
+    (cons all (diffwalk-node-sections all node root))))
 
-;; What the pane asks a diff about, however it was come by: a revision against
-;; the worktree, a patch, a pull request, a range, a magit buffer already open.
-;; A pane that holds a source names none of those.
+(defun diffwalk-reveal (node &optional select)
+  "Show NODE's changes in this tree's diff, and return its window.
+Narrowed to NODE when this tree narrows, else the whole diff scrolled so
+NODE is at the top.  A subtree the diff holds out of order is scrolled to
+rather than narrowed: Emacs narrows to one region, and a hole in it would
+hide a file worth reading.
 
-(cl-defstruct (diffwalk-source (:constructor diffwalk--source) (:copier nil))
-  "One place a diff comes from, and the answers it gives about itself.
+With SELECT the diff window is selected, which is RET: the tree hands the
+point over and magit's own keys take it from there."
+  (let* ((both (diffwalk--sections node))
+         (all (car both))
+         (sections (cdr both))
+         (window (diffwalk--show)))
+    (cond
+     ((and window sections)
+      (with-selected-window window
+        (diffwalk--scope
+         sections
+         (and diffwalk--narrow (diffwalk-contiguous-p all sections)))))
+     ((null sections)
+      (message "%s: not in the diff - `r' re-reads it"
+               (or (plist-get node :file) (plist-get node :name)))))
+    (when (and window select)
+      (select-window window))
+    window))
 
-ENTRIES is called with no arguments and returns the file plists.  DIFF is
-called with no arguments and returns the magit buffer holding the diff; where
-that buffer is displayed is the caller's business, not the source's.  LABEL
-names the source in a header line, ROOT is the directory its paths are
-relative to.
+(defun diffwalk--follow ()
+  "Reveal the node the point has moved onto, once per node.
+A `user-error' is swallowed: a file whose diff cannot be shown must not break
+every keystroke in the tree."
+  (when diffwalk-follow
+    (let* ((node (diffwalk--node-at-point))
+           (key (and node (diffwalk--node-key node))))
+      (unless (equal key diffwalk--followed)
+        (setq diffwalk--followed key)
+        (when node
+          (ignore-error user-error
+            (diffwalk-reveal node)))))))
 
-SIDES is the (OLD . NEW) revisions compared, or nil when they cannot be known -
-a patch does not say what it was taken against.  OWN is whether the diff buffer
-is the source's to narrow and kill, which a borrowed one is not.  CHECK-OUT is
-called with a file and a callback to put that file on disk, or nil when no
-version of it can be.  VISIT opens one side of a line, or nil for the caller's
-own default."
-  entries diff label root sides own check-out visit)
+(defconst diffwalk--hidden-depth -1
+  "Depth treemacs gives the invisible node a variadic extension hangs off.")
 
-(cl-defun diffwalk-make-source (&key entries diff label root
-                                     sides own check-out visit)
-  "Return a `diffwalk-source' of ENTRIES, DIFF, LABEL and ROOT.
-SIDES, OWN, CHECK-OUT and VISIT are the optional answers.  The four required
-ones are checked here, so a source that forgets one fails where it is built
-rather than where the pane reads it."
-  (unless (functionp entries)
-    (error "A diffwalk source needs an `entries' function"))
-  (unless (functionp diff)
-    (error "A diffwalk source needs a `diff' function"))
-  (unless (stringp label)
-    (error "A diffwalk source needs a `label' string"))
-  (unless (stringp root)
-    (error "A diffwalk source needs a `root' directory"))
-  (diffwalk--source :entries entries :diff diff :label label :root root
-                    :sides sides :own own :check-out check-out :visit visit))
+(defun diffwalk--skip-hidden-parent ()
+  "Move the point off the node treemacs hides on the tree's first line.
+Treemacs' own motion skips it, evil's does not: `gg' lands on a line drawn as
+the first node, where TAB closes the whole tree instead of that node."
+  (when (and (= (point) (point-min))
+             (eq (get-text-property (point) :depth) diffwalk--hidden-depth)
+             (< (line-end-position) (point-max)))
+    (forward-line 1)))
 
-(defun diffwalk-source-files (source)
-  "Return SOURCE's file plists."
-  (funcall (diffwalk-source-entries source)))
+(defun diffwalk--post-command ()
+  "What the tree does after every command: mind the point, then the diff."
+  (diffwalk--skip-hidden-parent)
+  (diffwalk--remember-width)
+  (diffwalk--follow))
 
-(defun diffwalk-source-diff-buffer (source)
-  "Return the magit buffer holding SOURCE's diff."
-  (funcall (diffwalk-source-diff source)))
+;;;; Width
 
-(defun diffwalk-source-tree (source)
-  "Return SOURCE's files folded into a tree, and the files themselves.
-As (NODES . FILES): the nodes are what a pane draws, the files what its
-totals are counted over."
-  (let ((files (diffwalk-source-files source)))
-    (cons (diffwalk-build files (diffwalk-source-root source)) files)))
+(defun diffwalk--remember-width ()
+  "Record the tree's width, so the next display keeps it."
+  (let ((window (diffwalk--window)))
+    (when window
+      (setq diffwalk--width (window-total-width window)))))
 
-;;;;; A revision against the worktree
+(defun diffwalk--resize (delta)
+  "Widen this tree by DELTA columns, or narrow it by -DELTA.
+`window-size-fixed' is bound off the way treemacs' own resizing binds it: a
+tree leaves it off, a render that has not reached `:and-do' yet has not."
+  (let ((window (or (diffwalk--window)
+                    (user-error "No diffwalk tree on this frame"))))
+    (with-selected-window window
+      (let ((window-size-fixed nil))
+        (window-resize window delta t)))
+    (diffwalk--remember-width)))
 
-(defun diffwalk-revision-source (root revision &optional untracked)
-  "Return the source comparing REVISION with ROOT's worktree.
-REVISION is handed to git as given: a caller resolving a merge base resolves
-it first.  With UNTRACKED the files git has no version of are listed too."
-  (diffwalk-make-source
-   :label revision
-   :root root
-   :own t
-   :entries (lambda () (diffwalk-changes root revision untracked))
-   ;; No pathspec: one diff of the whole range, and magit would otherwise
-   ;; answer with the pathspec of the last diff read.
-   :diff (lambda ()
-           (let ((default-directory root))
-             (or (magit-diff-range revision (car (magit-diff-arguments)) nil)
-                 (error "Magit returned no diff buffer for %s" revision))))))
+(defun diffwalk-increase-width (&optional arg)
+  "Widen the tree by `diffwalk-width-increment', ARG times."
+  (interactive "p")
+  (diffwalk--resize (* (or arg 1) diffwalk-width-increment)))
 
-;;;;; A magit buffer already open
+(defun diffwalk-decrease-width (&optional arg)
+  "Narrow the tree by `diffwalk-width-increment', ARG times."
+  (interactive "p")
+  (diffwalk--resize (- (* (or arg 1) diffwalk-width-increment))))
 
-(defun diffwalk-buffer-label (buffer)
-  "Return what BUFFER's own diff is of, for a header line."
-  (with-current-buffer buffer
-    (or (and (boundp 'magit-buffer-range) magit-buffer-range)
-        (and (boundp 'magit-buffer-revision) magit-buffer-revision)
-        (buffer-name buffer))))
+(defun diffwalk--content-width (window)
+  "Columns the longest line in WINDOW's buffer needs, icons and all.
+Measured off the text rather than off the window: `truncate-lines' is on in
+the tree, so what it displays is already cut to the width being asked about."
+  (let ((pixels 0)
+        (char (frame-char-width (window-frame window))))
+    (with-current-buffer (window-buffer window)
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (setq pixels (max pixels
+                            (string-pixel-width
+                             (buffer-substring (line-beginning-position)
+                                               (line-end-position)))))
+          (forward-line 1))))
+    (ceiling pixels char)))
 
-(defun diffwalk-buffer-source (buffer &optional root)
-  "Return the source reading the diff BUFFER already holds.
-Borrowed, not built: the buffer belongs to whoever opened it, so the source
-says it is not its own to narrow or kill.  The files are read back out of the
-sections rather than from git, which is the only reading a patch allows and
-keeps the two from disagreeing about what the diff holds.
+(defun diffwalk-fit-width ()
+  "Fit the tree to the longest line it draws, so no name is cut off.
+Half the frame is the cap: the diff beside it is the half being read."
+  (interactive)
+  (let* ((window (or (diffwalk--window)
+                     (user-error "No diffwalk tree on this frame")))
+         (chrome (- (window-total-width window) (window-body-width window)))
+         (wanted (max window-safe-min-width
+                      (min (+ (diffwalk--content-width window) chrome 1)
+                           (/ (frame-width (window-frame window)) 2)))))
+    (diffwalk--resize (- wanted (window-total-width window)))))
 
-ROOT defaults to the repository BUFFER is of."
-  (let ((root (or root
-                  (with-current-buffer buffer (magit-toplevel))
-                  (error "No repository for %s" (buffer-name buffer)))))
-    (diffwalk-make-source
-     :label (diffwalk-buffer-label buffer)
-     :root root
-     :own nil
-     :entries (lambda ()
-                (if (diffwalk-grouped-p buffer)
-                    (diffwalk-group-changes buffer)
-                  (diffwalk-diff-changes buffer)))
-     :diff (lambda () buffer))))
+;;;; Visiting
+
+(defun diffwalk--visit-window ()
+  "Return the window a file opened from the tree should land in.
+Never the tree, which `get-mru-window' passes over as dedicated and as the
+selected window, and never a split."
+  (or (diffwalk--diff-window)
+      (get-mru-window (selected-frame) nil :not-selected)))
+
+(defun diffwalk-visit (&optional arg)
+  "Open the file on the tree's line, or fold the directory on it.
+A directory expands or collapses, as everywhere in treemacs; ARG is treemacs'
+prefix argument for one.  A file opens from the worktree, which every buffer
+a tree is drawn for has behind it.  A deleted file has nothing there to open:
+that version is the diff's to read, which is what RET shows."
+  (interactive "P")
+  (let ((node (diffwalk--node-at-point)))
+    (cond
+     ((null node) nil)
+     ((plist-get node :dir)
+      (if (memq (get-text-property (treemacs-node-at-point) :state)
+                treemacs--open-node-states)
+          (treemacs-collapse-extension-node arg)
+        (treemacs-expand-extension-node arg)))
+     ((equal (plist-get node :status) "D")
+      (user-error "%s is deleted - RET reads it in the diff"
+                  (plist-get node :file)))
+     (t
+      (let* ((root (diffwalk-source-root diffwalk--source))
+             (file (expand-file-name (plist-get node :file) root))
+             (buffer (find-file-noselect file))
+             (window (diffwalk--visit-window)))
+        (if window
+            (with-selected-window window (switch-to-buffer buffer))
+          (setq window (display-buffer buffer)))
+        (when window (select-window window))
+        buffer)))))
+
+(defun diffwalk-visit-diff (&optional stay)
+  "Show the changes of the line at point in this tree's diff.
+What following the point does on its own - this is how to ask for it with
+`diffwalk-follow' off.  With a prefix argument STAY the diff is shown
+but the tree keeps the point."
+  (interactive "P")
+  (let ((node (diffwalk--node-at-point)))
+    (when node
+      (setq diffwalk--followed (diffwalk--node-key node))
+      (diffwalk-reveal node (not stay)))))
+
+(defun diffwalk-ret (&optional arg)
+  "Step into the diff of the file at point, or fold the directory on it.
+A file hands the point to the diff window, where magit's keys read it; `o' is
+what opens the file itself.  ARG is treemacs' prefix argument."
+  (interactive "P")
+  (let ((node (diffwalk--node-at-point)))
+    (if (and node (not (plist-get node :dir)))
+        (diffwalk-visit-diff)
+      (diffwalk-visit arg))))
+
+;;;; Toggles
+
+(defun diffwalk-toggle-follow ()
+  "Turn the diff that follows the point in this tree on or off."
+  (interactive)
+  (setq diffwalk-follow (not diffwalk-follow)
+        diffwalk--followed nil)
+  (when diffwalk-follow
+    (diffwalk--follow))
+  (message "diffwalk: follow %s" (if diffwalk-follow "on" "off")))
+
+(defun diffwalk-toggle-narrow ()
+  "Narrow this tree's diff to the line at point, or give the range back.
+Off is the default for a buffer the tree borrowed: narrowing a status buffer
+hides the headers and the stashes you drive it by."
+  (interactive)
+  (setq diffwalk--narrow (not diffwalk--narrow)
+        diffwalk--followed nil)
+  (diffwalk--widen)
+  (diffwalk--follow)
+  (message "diffwalk: narrow %s" (if diffwalk--narrow "on" "off")))
+
+;;;; Keymaps
+
+(defvar diffwalk-mode-map
+  (let ((map (make-sparse-keymap)))
+    ;; `d' is `treemacs-delete-file' in `treemacs-mode-map', and dead under
+    ;; evil, whose motion state suppresses plain letters.  Shadowing it is
+    ;; wanted either way: deleting a file out of a diff tree is no accident to
+    ;; invite.
+    (define-key map "d" #'diffwalk-visit-diff)
+    ;; `o' is treemacs' prefix for opening a node in a split.  Here the other
+    ;; window is the diff, so splitting it is the friction the tree removes.
+    (define-key map "o" #'diffwalk-visit)
+    (define-key map "f" #'diffwalk-toggle-follow)
+    ;; `N' rather than `n', which is `treemacs-next-line': the tree is walked
+    ;; with it.
+    (define-key map "N" #'diffwalk-toggle-narrow)
+    ;; `g' and `r' are `treemacs-refresh', which redraws the nodes the tree
+    ;; already holds and asks git nothing.  A tree is a snapshot of a diff, so
+    ;; its refresh has to re-read it.
+    (define-key map "g" #'diffwalk-refresh)
+    (define-key map "r" #'diffwalk-refresh)
+    ;; `q' is `treemacs-quit', which buries the tree and leaves the diff
+    ;; narrowed and claimed.
+    (define-key map "q" #'diffwalk-close)
+    ;; treemacs' own width keys resize `treemacs-get-local-window', which is
+    ;; the file tree, not this one.
+    (define-key map ">" #'diffwalk-increase-width)
+    (define-key map "<" #'diffwalk-decrease-width)
+    (define-key map "w" #'diffwalk-fit-width)
+    map)
+  "Keymap of a diff tree, on top of `treemacs-mode-map'.")
+
+(define-minor-mode diffwalk-mode
+  "Minor mode of a diff tree, for the keys that are only its own.
+It carries no behaviour of its own, and exists so there is one keymap to
+rebind, one hook to extend, and one mode for `evil-define-key' to hang an
+auxiliary map on - under evil the map is shadowed until something does,
+because treemacs' evil state enables motion state, which binds every plain
+letter to `undefined'."
+  :lighter nil
+  :keymap diffwalk-mode-map
+  :group 'diffwalk
+  ;; Evil installs a minor mode's maps when it normalizes a buffer, which it
+  ;; does on state changes, not on a mode turning on.
+  (when (fboundp 'evil-normalize-keymaps) (evil-normalize-keymaps)))
+
+(defvar diffwalk-diff-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "j" #'diffwalk-back)
+    map)
+  "Keymap of a diff a tree navigates, for the keys that walk back to it.
+`q' is deliberately not here: the diff is the user's own buffer, and `q'
+there is magit's.")
+
+(define-minor-mode diffwalk-diff-mode
+  "Minor mode of a diff some tree navigates.
+Turned on in the diff buffer while a tree is open on it, so `j' steps back to
+the tree the way `l' stepped into the diff.
+
+Under evil the map is shadowed until `evil-define-key' hangs an auxiliary map
+on this mode: magit's state binds every plain letter itself."
+  :lighter nil
+  :keymap diffwalk-diff-mode-map
+  :group 'diffwalk
+  (when (fboundp 'evil-normalize-keymaps) (evil-normalize-keymaps)))
+
+(defun diffwalk--unclaimed-binding (keys)
+  "Return what KEYS run in this buffer with no tree claiming it."
+  (let ((diffwalk-diff-mode nil))
+    (key-binding keys t)))
+
+(defun diffwalk-back ()
+  "Select the tree again, from the diff it handed the point to.
+With no tree on screen the key does what it does in this buffer with no tree
+on it: a diff no tree navigates is magit's own."
+  (interactive)
+  (let* ((pane (diffwalk--pane-of (current-buffer)))
+         (window (and pane (get-buffer-window pane))))
+    (if window
+        (select-window window)
+      (let ((command (diffwalk--unclaimed-binding
+                      (this-command-keys-vector))))
+        (when (commandp command)
+          ;; Motions read `this-command' - `line-move' keeps its goal column
+          ;; under it - so the fallback has to run as itself.
+          (setq this-command command)
+          (call-interactively command))))))
+
+;;;; treemacs node types
+;;
+;; One monotyped node type, dispatching on whether an item is a directory,
+;; because a type declares a single `:child-type': directories and files in the
+;; same parent cannot be two types.  Files carry `:leaf' so TAB on one does
+;; nothing instead of expanding an empty node.
+;;
+;; The types are global, and the trees are not: the root reads a buffer-local,
+;; which is what lets one type draw every tree.
+
+(defconst diffwalk--definitions
+  '(progn
+     (treemacs-define-expandable-node-type diffwalk-node
+       ;; `treemacs-icon-for-dir' and -for-file, not the theme's own tables:
+       ;; these read the icon set treemacs built for this display, so a
+       ;; terminal frame gets the text fallbacks instead of nothing.
+       :closed-icon (if (plist-get item :dir)
+                        (treemacs-icon-for-dir (plist-get item :path) 'closed)
+                      (treemacs-icon-for-file (plist-get item :path)))
+       :open-icon (if (plist-get item :dir)
+                      (treemacs-icon-for-dir (plist-get item :path) 'open)
+                    (treemacs-icon-for-file (plist-get item :path)))
+       :label (funcall diffwalk-label-function item)
+       :key (diffwalk--node-key item)
+       :more-properties (if (plist-get item :dir)
+                            (list :diffwalk-node item)
+                          (list :diffwalk-node item :leaf t))
+       :children (plist-get item :children)
+       :child-type 'diffwalk-node
+       :ret-action #'diffwalk-ret)
+
+     (treemacs-define-variadic-entry-node-type diffwalk-root
+       :key 'diffwalk-root
+       :children diffwalk--items
+       :child-type 'diffwalk-node)
+
+     (defun diffwalk--render (source diff items files narrow)
+       "Draw ITEMS in the current buffer as the tree of SOURCE's DIFF.
+FILES is what the header's totals are counted over, NARROW whether this tree
+narrows the diff it navigates."
+       (treemacs-initialize diffwalk-root
+         :with-expand-depth 'all
+         :and-do (progn
+                   (setq-local diffwalk--source source
+                               diffwalk--diff-buffer diff
+                               diffwalk--items items
+                               diffwalk--files files
+                               diffwalk--narrow narrow
+                               diffwalk--followed nil
+                               treemacs-space-between-root-nodes nil
+                               ;; `treemacs-mode' locks its buffers at
+                               ;; `treemacs-width'.  A diff tree is read by the
+                               ;; length of its names, so it is resized.
+                               window-size-fixed nil
+                               header-line-format
+                               (diffwalk--header
+                                (diffwalk-source-label source)
+                                (diffwalk-totals files)))
+                   ;; Buffer-local, and re-added on every render: the locals
+                   ;; and the hooks both go when `treemacs-mode' restarts.
+                   (add-hook 'post-command-hook
+                             #'diffwalk--post-command nil t)
+                   (add-hook 'window-configuration-change-hook
+                             #'diffwalk--remember-width nil t)
+                   (diffwalk-mode 1)))))
+  "The treemacs definitions, held as data until treemacs is loaded.
+They are macro calls, so a build without treemacs in scope could not compile
+them - and putting treemacs in scope would shadow the copy the user's Emacs
+installs.  Everything they call is compiled; only this declaration is read.")
+
+(defvar diffwalk--defined nil
+  "Whether `diffwalk--definitions' has been evaluated.")
+
+(defun diffwalk--define ()
+  "Load treemacs and evaluate the node-type definitions, once.
+`treemacs-treelib' by name: it holds the extension macros and nothing in
+treemacs proper pulls it in."
+  (unless diffwalk--defined
+    (require 'treemacs)
+    (require 'treemacs-treelib)
+    (eval diffwalk--definitions t)
+    (setq diffwalk--defined t)))
+
+;;;; Opening, refreshing and closing
+
+(defun diffwalk--claim (diff pane)
+  "Point DIFF at its tree PANE, and give it the keys that walk back."
+  (when (buffer-live-p diff)
+    (with-current-buffer diff
+      (setq-local diffwalk--pane pane)
+      (diffwalk-diff-mode 1)
+      ;; magit replaces every section object when it refreshes, and the tree
+      ;; holds them: a status buffer refreshes on every stage.
+      (add-hook 'magit-refresh-buffer-hook #'diffwalk-refresh-for-diff nil t))))
+
+(defun diffwalk--release (diff)
+  "Take DIFF back off its tree: no pane, no keys, no refresh hook."
+  (when (buffer-live-p diff)
+    (with-current-buffer diff
+      (remove-hook 'magit-refresh-buffer-hook #'diffwalk-refresh-for-diff t)
+      (diffwalk-diff-mode -1)
+      (setq-local diffwalk--pane nil))))
+
+(defun diffwalk--open (source diff)
+  "Draw the tree of SOURCE beside DIFF, select it, and return its buffer.
+A tree already drawn for DIFF is re-read rather than doubled."
+  (diffwalk--define)
+  (let* ((existing (diffwalk--pane-of diff))
+         (files (diffwalk-source-files source))
+         (items (diffwalk-build files (diffwalk-source-root source)))
+         (narrow (if existing
+                     (buffer-local-value 'diffwalk--narrow existing)
+                   (and (diffwalk-source-own source) diffwalk-narrow)))
+         ;; Where the tree was, so a re-read does not send the point back to
+         ;; the top of a diff being walked line by line.
+         (line (and existing
+                    (with-current-buffer existing (line-number-at-pos))))
+         (buffer (or existing
+                     (get-buffer-create
+                      (funcall diffwalk-buffer-name-function source))))
+         (diff-window (or (get-buffer-window diff)
+                          (display-buffer diff))))
+    (with-current-buffer buffer
+      (diffwalk--render source diff items files narrow))
+    (diffwalk--claim diff buffer)
+    (let ((window (diffwalk--display buffer diff-window)))
+      (when window
+        (select-window window)
+        (when line
+          (goto-char (point-min))
+          (forward-line (1- line)))
+        (diffwalk--skip-hidden-parent)
+        ;; Explicitly rather than waiting for the hook, which a re-read driven
+        ;; by magit does not reach.
+        (diffwalk--follow)
+        (run-hooks (if existing
+                       'diffwalk-refresh-hook
+                     'diffwalk-open-hook))))
+    buffer))
+
+(defun diffwalk-refresh ()
+  "Re-read this tree from the diff it navigates.
+A tree is a snapshot, so it goes stale exactly when the diff does - and magit
+hands out new section objects on every refresh."
+  (interactive)
+  (let ((source diffwalk--source)
+        (diff diffwalk--diff-buffer))
+    (if (and source (buffer-live-p diff))
+        (save-selected-window (diffwalk--open source diff))
+      (user-error "This tree has no diff left to read"))))
+
+(defun diffwalk-refresh-for-diff ()
+  "Re-read the tree of the diff buffer this runs in, if it is on screen.
+On screen, not merely alive: magit refreshes on every commit and every
+staging, and pushing a tree in front of a buffer it was closed on is not a
+redraw."
+  (let ((pane (diffwalk--pane-of (current-buffer))))
+    (when (and pane (get-buffer-window pane t))
+      (with-current-buffer pane (diffwalk-refresh)))))
+
+(defun diffwalk-close (&optional buffer)
+  "Close tree BUFFER, or the one at point, and give its window back.
+The diff is widened and handed back to magit; a buffer the tree borrowed is
+never killed, and the frame is left as it was found."
+  (interactive)
+  (let* ((buffer (or buffer
+                     (and (diffwalk--tree-buffer-p (current-buffer))
+                          (current-buffer))
+                     (diffwalk--pane-of (current-buffer))
+                     (user-error "No diffwalk tree here")))
+         (diff (buffer-local-value 'diffwalk--diff-buffer buffer)))
+    (with-current-buffer buffer
+      (run-hooks 'diffwalk-close-hook)
+      (diffwalk--widen))
+    (diffwalk--release diff)
+    (let ((window (get-buffer-window buffer)))
+      (when (window-live-p window)
+        ;; Out of the atom first: `delete-window' refuses a member whose atom
+        ;; root is the frame's root window, which one pair alone always is.
+        (diffwalk--unatom window)
+        (when (eq (window-deletable-p window) t)
+          (delete-window window))))
+    ;; Buried, not killed: the key that opened it opens it again.
+    (bury-buffer buffer)))
+
+;;;; The command
+
+(defun diffwalk--source-here ()
+  "Return the source for the buffer the point is in, or nil for none.
+A diff or a revision buffer keeps its files at its root; a status or a stash
+buffer under groups, which `diffwalk-buffer-source' reads either way.  A
+`diff-mode' buffer holds no sections at all, so its text is washed into a
+magit buffer and the tree is drawn of that."
+  (cond
+   ((derived-mode-p 'magit-diff-mode 'magit-status-mode)
+    (diffwalk-buffer-source (current-buffer) (magit-toplevel)))
+   ((derived-mode-p 'diff-mode)
+    (require 'diffwalk-patch)
+    (diffwalk-patch-buffer-source (current-buffer)))))
+
+(defun diffwalk--close-here ()
+  "Close the tree of the buffer at point, else the frame's most recent one."
+  (let ((pane (or (diffwalk--pane-of (current-buffer))
+                  (seq-some (lambda (window)
+                              (let ((buffer (window-buffer window)))
+                                (and (diffwalk--tree-buffer-p buffer)
+                                     buffer)))
+                            (window-list nil 'nomini)))))
+    (if pane
+        (diffwalk-close pane)
+      (user-error "No diff here, and no diffwalk tree to close"))))
+
+;;;###autoload
+(defun diffwalk ()
+  "Show a tree of the files the diff in this buffer touches, beside it.
+
+The tree lists only those files, nested by directory, with each one's status
+marker and line counts, and moving in it scrolls the diff to that file - or
+to the subtree of the directory at point.  `N' narrows the diff to it
+instead, `RET' hands the point to the diff, `o' opens the file, `j' steps
+back, and `q' closes the tree.
+
+One tree per diff buffer: called again in the same buffer it re-reads that
+tree, and a second diff buffer gets a second tree of its own, beside its own
+diff.  In a buffer that holds no diff the key closes a tree instead."
+  (interactive)
+  (let ((source (diffwalk--source-here)))
+    (if source
+        (diffwalk--open source (current-buffer))
+      (diffwalk--close-here))))
 
 (provide 'diffwalk)
 ;;; diffwalk.el ends here

@@ -17,9 +17,9 @@ trivialBuild {
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    emacs --batch -L . -l ert -l diffwalk -l test/diffwalk-test.el \
+    emacs --batch -L . -l ert -l diffwalk-core -l test/diffwalk-core-test.el \
       -f ert-run-tests-batch-and-exit
-    emacs --batch -L . -l ert -l diffwalk-tree -l test/diffwalk-tree-test.el \
+    emacs --batch -L . -l ert -l diffwalk -l test/diffwalk-test.el \
       -f ert-run-tests-batch-and-exit
     emacs --batch -L . -l ert -l test/diffwalk-patch-test.el \
       -f ert-run-tests-batch-and-exit

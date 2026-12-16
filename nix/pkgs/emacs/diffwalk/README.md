@@ -128,9 +128,9 @@ is one node, or is not.
 
 ## Extending it
 
-`diffwalk-tree-label-function` is what draws a line, and
-`diffwalk-tree-buffer-name-function` what names a tree. `diffwalk-tree-mode-map`
-and `diffwalk-tree-mode-hook` are where a consumer puts its own keys, and there
+`diffwalk-label-function` is what draws a line, and
+`diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`
+and `diffwalk-mode-hook` are where a consumer puts its own keys, and there
 are open, refresh and close hooks. The indirection is not decoration: treemacs
 node types are global and declare one label, so a consumer adding to a line has
 nowhere else to say so.

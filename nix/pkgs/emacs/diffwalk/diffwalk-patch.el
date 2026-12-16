@@ -16,7 +16,7 @@
 
 ;;; Code:
 
-(require 'diffwalk)
+(require 'diffwalk-core)
 
 (declare-function magit-diff-wash-diffs "magit-diff" (args &optional limit))
 (declare-function magit-refresh-buffer "magit-mode" (&optional toplevel))
@@ -101,7 +101,7 @@ Magit's own refresh for `diffwalk-patch-mode': the mode's name is what
          (diffwalk-patch--insert diffwalk-patch--text))))
   "Held as data until magit is loaded.
 `magit-insert-section' is a macro and magit is deliberately out of scope when
-this file is compiled, the same way `diffwalk-tree' holds its treemacs node
+this file is compiled, the same way `diffwalk' holds its treemacs node
 types.  Everything the body calls is a function, compiled as usual.")
 
 (defvar diffwalk-patch--defined nil

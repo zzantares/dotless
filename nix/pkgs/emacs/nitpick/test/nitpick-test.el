@@ -12,7 +12,7 @@
 (require 'cl-lib)
 (require 'nitpick)
 (require 'nitpick-tree)
-(require 'diffwalk)
+(require 'diffwalk-core)
 (require 'nitpick-patch)
 (require 'nitpick-pr)
 

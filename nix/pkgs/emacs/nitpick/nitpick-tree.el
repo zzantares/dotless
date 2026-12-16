@@ -50,7 +50,7 @@
 ;;; Code:
 
 (require 'nitpick)
-(require 'diffwalk)
+(require 'diffwalk-core)
 (require 'seq)
 
 (declare-function magit-toplevel "magit-git" (&optional directory))

@@ -2,22 +2,21 @@
 
 ;;; Commentary:
 
-;; Hermetic ERT suite: no network and no magit.  Stubs stand in for the process
-;; boundary and for magit's section objects, whose classes are not here to
-;; instantiate, so the tests assert on what git's output folds into.
+;; Hermetic ERT suite: no treemacs and no magit.  Drawing is treemacs' and is
+;; stubbed; what is asserted here is the state, the windows and the labels - and
+;; the windows are real, because batch Emacs has a frame to split.
 
 ;;; Code:
 
 (require 'ert)
 (require 'cl-lib)
+(require 'diffwalk-core)
 (require 'diffwalk)
 
 ;;;; Stub helper
 
 (defun diffwalk-test--call-with-stubs (stubs thunk)
-  "Install STUBS, an alist of (SYMBOL . FUNCTION), around THUNK.
-Symbols that were unbound are made unbound again afterwards, so stubbing
-magit does not leave definitions behind."
+  "Install STUBS, an alist of (SYMBOL . FUNCTION), around THUNK."
   (let ((saved (mapcar (lambda (s)
                          (cons (car s)
                                (and (fboundp (car s)) (symbol-function (car s)))))
@@ -35,717 +34,350 @@ magit does not leave definitions behind."
     (list ,@(mapcar (lambda (b) `(cons ',(car b) ,(cadr b))) bindings))
     (lambda () ,@body)))
 
-;;;; Reading git
-
-(defun diffwalk-test--nul (&rest fields)
-  "Return FIELDS as git writes them with `-z': NUL after every one.
-Spelled out rather than written into the string literals, where a NUL ahead
-of a digit reads as one octal escape."
-  (mapconcat (lambda (field) (concat field "\0")) fields ""))
-
-(defun diffwalk-test--git-stub (table)
-  "Return a `diffwalk-git-output' stub answering from TABLE.
-TABLE is an alist keyed by the git subcommand and its first switch, so one
-stub can answer the three calls a tree needs."
-  (lambda (&rest args)
-    (or (cdr (assoc (format "%s %s" (nth 0 args) (nth 1 args)) table)) "")))
-
-(ert-deftest diffwalk-test-parses-name-status ()
-  "A NUL-separated status and path per file."
-  (should (equal (diffwalk-parse-name-status
-                  (diffwalk-test--nul "M" "a.el" "A" "dir/b.el"))
-                 '(("a.el" "M") ("dir/b.el" "A")))))
-
-(ert-deftest diffwalk-test-name-status-keeps-the-new-path-of-a-rename ()
-  "A rename names the old path then the new one; the new one is the file."
-  (should (equal (diffwalk-parse-name-status
-                  (diffwalk-test--nul "R100" "old.el" "new.el" "M" "c.el"))
-                 '(("new.el" "R100" "old.el") ("c.el" "M")))))
-
-(ert-deftest diffwalk-test-name-status-of-an-empty-diff-is-empty ()
-  "Nothing changed is not a parse error."
-  (should-not (diffwalk-parse-name-status "")))
-
-(ert-deftest diffwalk-test-parses-numstat ()
-  "Counts and path share one field, TAB separated."
-  (should (equal (diffwalk-parse-numstat
-                  (diffwalk-test--nul "3\t1\ta.el" "12\t0\tdir/b.el"))
-                 '(("a.el" 3 1) ("dir/b.el" 12 0)))))
-
-(ert-deftest diffwalk-test-numstat-counts-a-binary-file-as-nil ()
-  "git writes `-' for both counts of a binary file rather than a number."
-  (should (equal (diffwalk-parse-numstat (diffwalk-test--nul "-\t-\tlogo.png"))
-                 '(("logo.png" nil nil)))))
-
-(ert-deftest diffwalk-test-numstat-of-a-rename-reads-the-two-paths-after-it ()
-  "A rename ends its field after the counts: the empty path is the marker."
-  (should (equal (diffwalk-parse-numstat
-                  ;; The counts, an empty path, then the two paths.
-                  (diffwalk-test--nul "4\t2\t" "old.el" "new.el" "5\t0\tc.el"))
-                 '(("new.el" 4 2) ("c.el" 5 0)))))
-
-(ert-deftest diffwalk-test-changes-joins-the-status-with-the-counts ()
-  "Both git calls describe the same file; a tree wants them as one plist."
-  (diffwalk-test--with-stubs
-      ((diffwalk-git-output
-        (diffwalk-test--git-stub
-         `(("diff --name-status" . ,(diffwalk-test--nul "M" "a.el"))
-           ("diff --numstat" . ,(diffwalk-test--nul "3\t1\ta.el"))))))
-    (should (equal (diffwalk-changes "/tmp/wt" "origin/master")
-                   '((:file "a.el" :status "M" :from nil
-                      :added 3 :deleted 1 :binary nil))))))
-
-(ert-deftest diffwalk-test-changes-marks-a-binary-file ()
-  "Counted by neither side, but git did diff it: that is not `untracked'."
-  (diffwalk-test--with-stubs
-      ((diffwalk-git-output
-        (diffwalk-test--git-stub
-         `(("diff --name-status" . ,(diffwalk-test--nul "M" "logo.png"))
-           ("diff --numstat" . ,(diffwalk-test--nul "-\t-\tlogo.png"))))))
-    (should (plist-get (car (diffwalk-changes "/tmp/wt" "HEAD")) :binary))))
-
-(ert-deftest diffwalk-test-changes-passes-the-revision-to-git-as-given ()
-  "A merge base is the caller's to resolve: git is handed what it was handed."
-  (let (asked)
-    (diffwalk-test--with-stubs
-        ((diffwalk-git-output (lambda (&rest args) (push args asked) "")))
-      (diffwalk-changes "/tmp/wt" "origin/master")
-      (should (seq-every-p (lambda (args) (equal (car (last args)) "origin/master"))
-                           asked)))))
-
-(defun diffwalk-test--untracked-root (contents fn)
-  "Call FN with a worktree holding an untracked `new.el' of CONTENTS."
-  (let ((root (make-temp-file "diffwalk-wt" t)))
-    (unwind-protect
-        (let ((coding-system-for-write 'no-conversion))
-          (with-temp-file (expand-file-name "new.el" root) (insert contents))
-          (funcall fn root))
-      (delete-directory root t))))
-
-(defun diffwalk-test--untracked-entry (contents)
-  "Return the file plist of an untracked `new.el' holding CONTENTS."
-  (diffwalk-test--untracked-root
-   contents
-   (lambda (root)
-     (let ((default-directory root))
-       (diffwalk-untracked-entry "new.el")))))
-
-(ert-deftest diffwalk-test-changes-appends-the-untracked-files ()
-  "A file never added is absent from every diff, and still worth listing."
-  (diffwalk-test--with-stubs
-      ((diffwalk-git-output
-        (diffwalk-test--git-stub
-         `(("diff --name-status" . ,(diffwalk-test--nul "M" "a.el"))
-           ("diff --numstat" . ,(diffwalk-test--nul "3\t1\ta.el"))
-           ("ls-files --others" . ,(diffwalk-test--nul "new.el"))))))
-    (diffwalk-test--untracked-root
-     "one\ntwo\n"
-     (lambda (root)
-       (let ((files (diffwalk-changes root "HEAD" t)))
-         (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
-                        '("a.el" "new.el")))
-         (should (equal (plist-get (nth 1 files) :status) "?"))
-         ;; counted here: git has no version of it to diff
-         (should (equal (plist-get (nth 1 files) :added) 2)))))))
-
-(ert-deftest diffwalk-test-changes-can-leave-the-untracked-files-out ()
-  "Without the flag, only what git diffs - which is what a forge shows."
-  (diffwalk-test--with-stubs
-      ((diffwalk-git-output
-        (diffwalk-test--git-stub
-         `(("diff --name-status" . ,(diffwalk-test--nul "M" "a.el"))
-           ("diff --numstat" . ,(diffwalk-test--nul "3\t1\ta.el"))
-           ("ls-files --others" . ,(diffwalk-test--nul "new.el"))))))
-    (should (equal (mapcar (lambda (f) (plist-get f :file))
-                           (diffwalk-changes "/tmp/wt" "HEAD"))
-                   '("a.el")))))
-
-(ert-deftest diffwalk-test-untracked-entry-counts-every-line-as-added ()
-  "The whole file is new, so the whole file is what it adds."
-  (let ((entry (diffwalk-test--untracked-entry "a\nb\nc\n")))
-    (should (equal (plist-get entry :status) "?"))
-    (should (equal (plist-get entry :added) 3))
-    (should-not (plist-get entry :binary))))
-
-(ert-deftest diffwalk-test-untracked-entry-counts-an-unterminated-line ()
-  "git counts a last line without a newline, and so does this."
-  (should (equal (plist-get (diffwalk-test--untracked-entry "a\nb") :added) 2)))
-
-(ert-deftest diffwalk-test-untracked-entry-of-an-empty-file-adds-nothing ()
-  "Zero, which a label leaves off: the `?' already says the file is new."
-  (should (equal (plist-get (diffwalk-test--untracked-entry "") :added) 0)))
-
-(ert-deftest diffwalk-test-untracked-entry-marks-a-binary-file ()
-  "A NUL in its head is git's rule; counting its bytes as lines says nothing."
-  (let ((entry (diffwalk-test--untracked-entry "bits\0more\n")))
-    (should (plist-get entry :binary))
-    (should-not (plist-get entry :added))))
-
-(ert-deftest diffwalk-test-untracked-entry-tolerates-an-unreadable-file ()
-  "`git ls-files' lists dangling symlinks and files that are already gone."
-  (let ((entry (diffwalk-untracked-entry "/diffwalk/does/not/exist.el")))
-    (should (equal (plist-get entry :status) "?"))
-    (should-not (plist-get entry :added))
-    (should-not (plist-get entry :binary))))
-
-;;;; Folding the paths
-
-(defun diffwalk-test--shape (nodes)
-  "Return NODES as nested (NAME . CHILDREN) conses, or NAME for a file."
-  (mapcar (lambda (node)
-            (if (plist-get node :dir)
-                (cons (plist-get node :name)
-                      (diffwalk-test--shape (plist-get node :children)))
-              (plist-get node :name)))
-          nodes))
-
-(ert-deftest diffwalk-test-build-nests-files-under-their-directories ()
-  "Files sharing a directory are one node's children, not two paths."
-  (let ((diffwalk-collapse-dirs nil))
-    (should (equal (diffwalk-test--shape
-                    (diffwalk-build '((:file "src/a.el") (:file "src/b.el")
-                                      (:file "README.md"))
-                                    "/tmp/wt"))
-                   '(("src" "a.el" "b.el") "README.md")))))
-
-(ert-deftest diffwalk-test-build-sorts-directories-before-files ()
-  "Directories first, each group by name, as a file tree is drawn."
-  (let ((diffwalk-collapse-dirs nil))
-    (should (equal (diffwalk-test--shape
-                    (diffwalk-build '((:file "z.el") (:file "a.el")
-                                      (:file "zz/c.el") (:file "aa/c.el"))
-                                    "/tmp/wt"))
-                   '(("aa" "c.el") ("zz" "c.el") "a.el" "z.el")))))
-
-(ert-deftest diffwalk-test-build-gives-a-file-its-absolute-path ()
-  "The node is visited by path, so it is the real file, not the git one."
-  (let ((node (car (diffwalk-build '((:file "src/a.el")) "/tmp/wt"))))
-    (should (equal (plist-get (car (plist-get node :children)) :path)
-                   "/tmp/wt/src/a.el"))))
-
-(ert-deftest diffwalk-test-build-collapses-a-chain-of-single-directories ()
-  "Three directories holding nothing but each other are one line."
-  (let ((diffwalk-collapse-dirs t))
-    (should (equal (diffwalk-test--shape
-                    (diffwalk-build '((:file "nix/pkgs/emacs/a.el")) "/tmp/wt"))
-                   '(("nix/pkgs/emacs" "a.el"))))))
-
-(ert-deftest diffwalk-test-build-stops-collapsing-where-a-directory-branches ()
-  "A directory with two children is where the chain ends."
-  (let ((diffwalk-collapse-dirs t))
-    (should (equal (diffwalk-test--shape
-                    (diffwalk-build '((:file "nix/pkgs/a/x.el")
-                                      (:file "nix/pkgs/b/y.el"))
-                                    "/tmp/wt"))
-                   '(("nix/pkgs" ("a" "x.el") ("b" "y.el")))))))
-
-(ert-deftest diffwalk-test-build-leaves-the-chain-alone-when-told-to ()
-  "The option off draws every directory on its own line."
-  (let ((diffwalk-collapse-dirs nil))
-    (should (equal (diffwalk-test--shape
-                    (diffwalk-build '((:file "nix/pkgs/a.el")) "/tmp/wt"))
-                   '(("nix" ("pkgs" "a.el")))))))
-
-(ert-deftest diffwalk-test-collapsed-node-keeps-the-deepest-path ()
-  "The folded line stands for the last directory, so that is its path."
-  (let* ((diffwalk-collapse-dirs t)
-         (node (car (diffwalk-build '((:file "nix/pkgs/a.el")) "/tmp/wt"))))
-    (should (equal (plist-get node :path) "/tmp/wt/nix/pkgs"))))
-
-(ert-deftest diffwalk-test-build-rolls-counts-up-into-a-directory ()
-  "A directory carries what its whole subtree changed, at every depth."
-  (let* ((diffwalk-collapse-dirs nil)
-         (top (car (diffwalk-build
-                    '((:file "src/a.el" :added 3 :deleted 1)
-                      (:file "src/deep/b.el" :added 5 :deleted 2))
-                    "/tmp/wt")))
-         (deep (car (plist-get top :children))))
-    (should (equal (list (plist-get top :added) (plist-get top :deleted))
-                   '(8 3)))
-    (should (equal (list (plist-get deep :name)
-                         (plist-get deep :added) (plist-get deep :deleted))
-                   '("deep" 5 2)))))
-
-(ert-deftest diffwalk-test-build-rolls-counts-into-a-collapsed-directory ()
-  "The folded chain stands for the whole chain, so it counts for it."
-  (let* ((diffwalk-collapse-dirs t)
-         (node (car (diffwalk-build
-                     '((:file "nix/pkgs/a.el" :added 4 :deleted 6))
-                     "/tmp/wt"))))
-    (should (equal (list (plist-get node :name)
-                         (plist-get node :added) (plist-get node :deleted))
-                   '("nix/pkgs" 4 6)))))
-
-(ert-deftest diffwalk-test-build-counts-an-uncounted-file-as-nothing ()
-  "An untracked or binary file under a directory adds no lines to it."
-  (let* ((diffwalk-collapse-dirs nil)
-         (node (car (diffwalk-build
-                     '((:file "src/new.el" :status "?")
-                       (:file "src/logo.png" :status "M" :binary t))
-                     "/tmp/wt"))))
-    (should (equal (list (plist-get node :added) (plist-get node :deleted))
-                   '(0 0)))))
-
-(ert-deftest diffwalk-test-totals-add-up-the-counted-files ()
-  "An untracked or binary file counts as a file and adds no lines."
-  (should (equal (diffwalk-totals '((:file "a.el" :added 3 :deleted 1)
-                                    (:file "b.el" :added 2 :deleted 0)
-                                    (:file "new.el")))
-                 '(3 5 1))))
-
-;;;; The sections of a magit diff
-
-(defun diffwalk-test--section (type value &optional start children end)
-  "Return a stand-in for a magit section of TYPE holding VALUE.
-A plist read through the stubbed `diffwalk--oref' below: magit's classes are
-not here to instantiate, and every slot read goes through that one accessor.
-START and END are the section's span, CHILDREN the sections under it."
-  (list :type type :value value :start (or start 1) :children children
-        :end end))
-
-(defun diffwalk-test--oref-stub ()
-  "Return a `diffwalk--oref' stub reading `diffwalk-test--section' plists."
-  (lambda (object slot)
-    (plist-get object (intern (concat ":" (symbol-name slot))))))
-
-(defmacro diffwalk-test--with-diff (sections &rest body)
-  "Run BODY with `buffer' bound to a diff buffer whose root holds SECTIONS."
-  (declare (indent 1))
-  `(let ((buffer (generate-new-buffer " *diffwalk-test-diff*")))
-     (unwind-protect
-         (diffwalk-test--with-stubs ((diffwalk--oref (diffwalk-test--oref-stub)))
-           (with-current-buffer buffer
-             (setq-local magit-root-section
-                         (diffwalk-test--section 'diffbuf nil 1 ,sections)))
-           ,@body)
-       (kill-buffer buffer))))
-
-(defun diffwalk-test--starts (sections)
-  "Return the positions SECTIONS start at."
-  (mapcar (lambda (section) (plist-get section :start)) sections))
-
-(defun diffwalk-test--sections-of (buffer node)
-  "Return the sections of BUFFER's diff that NODE covers."
-  (diffwalk-node-sections
-   (diffwalk-file-sections buffer) node "/tmp/wt"))
-
-(ert-deftest diffwalk-test-sections-of-a-file-are-the-one-named-by-it ()
-  "A file is revealed through the section git wrote for it, and no other."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "src/a.el" 10)
-            (diffwalk-test--section 'file "src/b.el" 20))
-    (should (equal (diffwalk-test--starts
-                    (diffwalk-test--sections-of buffer '(:file "src/b.el")))
-                   '(20)))))
-
-(ert-deftest diffwalk-test-sections-of-a-directory-are-its-whole-subtree ()
-  "What the diff is narrowed to: the subtree alone, in the order git wrote it."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "docs/x.md" 10)
-            (diffwalk-test--section 'file "src/a.el" 20)
-            (diffwalk-test--section 'file "src/sub/c.el" 30)
-            (diffwalk-test--section 'file "src/b.el" 40))
-    (should (equal (diffwalk-test--starts
-                    (diffwalk-test--sections-of
-                     buffer '(:dir t :path "/tmp/wt/src")))
-                   '(20 30 40)))))
-
-(ert-deftest diffwalk-test-sections-of-a-directory-match-whole-names ()
-  "`src' is not the directory of `srcfoo/a.el': the prefix ends in a slash."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "srcfoo/a.el" 10))
-    (should-not (diffwalk-test--sections-of
-                 buffer '(:dir t :path "/tmp/wt/src")))))
-
-(ert-deftest diffwalk-test-sections-ignore-anything-but-a-file ()
-  "The diffstat names the same files; its sections are not where they start."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'diffstat "src/a.el" 5)
-            (diffwalk-test--section 'file "src/a.el" 40))
-    (should (equal (diffwalk-test--starts
-                    (diffwalk-test--sections-of buffer '(:file "src/a.el")))
-                   '(40)))))
-
-(ert-deftest diffwalk-test-sections-of-a-file-not-in-the-diff-are-none ()
-  "A tree read before the last commit lists files the diff no longer has."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "src/a.el" 10))
-    (should-not (diffwalk-test--sections-of buffer '(:file "src/gone.el")))))
-
-(ert-deftest diffwalk-test-sections-of-a-subtree-are-one-run ()
-  "Which is what narrowing needs: git orders a diff by path."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "docs/x.md" 10)
-            (diffwalk-test--section 'file "src/a.el" 20)
-            (diffwalk-test--section 'file "src/b.el" 30))
-    (let ((node '(:dir t :path "/tmp/wt/src")))
-      (should (diffwalk-contiguous-p
-               (diffwalk-file-sections buffer)
-               (diffwalk-test--sections-of buffer node))))))
-
-(ert-deftest diffwalk-test-sections-split-by-a-foreign-file-are-not ()
-  "Rename detection can place a file outside its own directory's run, and
-Emacs cannot narrow around the hole that leaves."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "src/a.el" 10)
-            (diffwalk-test--section 'file "docs/x.md" 20)
-            (diffwalk-test--section 'file "src/b.el" 30))
-    (let ((node '(:dir t :path "/tmp/wt/src")))
-      (should-not (diffwalk-contiguous-p
-                   (diffwalk-file-sections buffer)
-                   (diffwalk-test--sections-of buffer node))))))
-
-;;;; Reading the diff back out of a patch
-
-(defun diffwalk-test--washed (value &rest props)
-  "Return a stand-in for a washed file section holding VALUE and PROPS.
-The slots `diffwalk-diff-changes' reads, which are not the ones the sections
-built by `diffwalk-test--section' carry."
-  (append (list :type 'file :value value) props))
-
-(defmacro diffwalk-test--with-sections (sections &rest body)
-  "Run BODY with SECTIONS standing in for the washed diff's file sections."
-  (declare (indent 1))
-  `(diffwalk-test--with-stubs
-       ((diffwalk--oref (diffwalk-test--oref-stub))
-        (diffwalk-file-sections (lambda (_buffer &optional _parent) ,sections)))
-     ,@body))
-
-(ert-deftest diffwalk-test-patch-status-reads-the-header ()
-  "`new file' and `deleted file' are what the header says instead of a letter."
-  (should (equal (diffwalk-patch-status "diff --git a a\nnew file mode 100644\n" nil)
-                 "A"))
-  (should (equal (diffwalk-patch-status
-                  "diff --git a a\ndeleted file mode 100644\n" nil)
-                 "D")))
-
-(ert-deftest diffwalk-test-patch-status-of-a-rename-is-its-source ()
-  "magit keeps the old name in the section rather than in the header."
-  (should (equal (diffwalk-patch-status "diff --git old new\n" "old.el") "R")))
-
-(ert-deftest diffwalk-test-patch-status-of-everything-else-is-modified ()
-  "Which is what git's own `--name-status' answers for a mode change too."
-  (should (equal (diffwalk-patch-status "diff --git a a\nindex 1..2\n" nil) "M")))
-
-(ert-deftest diffwalk-test-patch-counts-the-changed-lines ()
-  "The `+' and `-' lines of the section, and nothing else in it."
-  (with-temp-buffer
-    (insert "modified   a.el\n"
-            "@@ -1,3 +1,4 @@\n"
-            " context\n"
-            "-gone\n"
-            "+new\n"
-            "+more\n")
-    (should (equal (diffwalk--count-changed (point-min) (point-max))
-                   '(2 . 1)))))
-
-(ert-deftest diffwalk-test-patch-counts-nothing-in-an-empty-range ()
-  "A binary file has no hunks at all."
-  (with-temp-buffer
-    (insert "modified   logo.png\n")
-    (should (equal (diffwalk--count-changed (point-min) (point-max))
-                   '(0 . 0)))))
-
-(ert-deftest diffwalk-test-patch-changes-read-the-diff-back ()
-  "The file list, taken out of the sections rather than out of git."
-  (with-temp-buffer
-    (insert "modified   a.el\n@@ -1 +1 @@\n-old\n+new\n")
-    (diffwalk-test--with-sections
-        (list (diffwalk-test--washed
-               "a.el" :source nil :binary nil :header "diff --git a.el a.el\n"
-               :start (point-min) :end (point-max)))
-      (should (equal (diffwalk-diff-changes (current-buffer))
-                     '((:file "a.el" :status "M" :from nil
-                        :added 1 :deleted 1 :binary nil :group nil)))))))
-
-(ert-deftest diffwalk-test-patch-changes-keep-a-renames-source ()
-  "The new name is listed, with where it came from beside it."
-  (with-temp-buffer
-    (diffwalk-test--with-sections
-        (list (diffwalk-test--washed
-               "new.el" :source "old.el" :binary nil :header "diff --git x y\n"
-               :start (point-min) :end (point-max)))
-      (let ((change (car (diffwalk-diff-changes (current-buffer)))))
-        (should (equal (plist-get change :status) "R"))
-        (should (equal (plist-get change :from) "old.el"))))))
-
-(ert-deftest diffwalk-test-patch-changes-count-no-binary ()
-  "Counted by neither side, the way git's own numstat leaves it."
-  (with-temp-buffer
-    (diffwalk-test--with-sections
-        (list (diffwalk-test--washed
-               "logo.png" :source nil :binary t :header "diff --git x x\n"
-               :start (point-min) :end (point-max)))
-      (let ((change (car (diffwalk-diff-changes (current-buffer)))))
-        (should (plist-get change :binary))
-        (should-not (plist-get change :added))
-        (should-not (plist-get change :deleted))))))
-
-;;;; The source protocol
-
 (defun diffwalk-test--source (&rest overrides)
   "Return a source with OVERRIDES over answers that are good enough."
   (apply #'diffwalk-make-source
          (append overrides
-                 (list :entries (lambda () nil)
+                 (list :entries (lambda () (list (list :file "a.el" :added 1)))
                        :diff (lambda () (current-buffer))
                        :label "HEAD"
                        :root "/tmp/wt"))))
 
-(ert-deftest diffwalk-test-source-needs-its-four-required-answers ()
-  "A source that forgets one fails where it is built, and says which."
-  (dolist (missing '(:entries :diff :label :root))
-    (let ((args (list :entries (lambda () nil)
-                      :diff (lambda () nil)
-                      :label "HEAD"
-                      :root "/tmp/wt")))
-      (setq args (plist-put (copy-sequence args) missing nil))
-      (should-error (apply #'diffwalk-make-source args)))))
+;;;; What a line says
 
-(ert-deftest diffwalk-test-source-keeps-its-optional-answers ()
-  "Sides, ownership, check-out and visit are read back as given."
-  (let* ((check (lambda (&rest _) nil))
-         (source (diffwalk-test--source :sides '("a" . "b") :own t
-                                        :check-out check)))
-    (should (equal (diffwalk-source-sides source) '("a" . "b")))
-    (should (diffwalk-source-own source))
-    (should (eq (diffwalk-source-check-out source) check))
-    (should-not (diffwalk-source-visit source))))
+(ert-deftest diffwalk-test-label-omits-the-marker-of-a-modification ()
+  "`M' is most of any diff; the counts already say the file changed."
+  (should (equal (substring-no-properties
+                  (diffwalk-label
+                   '(:name "a.el" :status "M" :added 3 :deleted 1)))
+                 "a.el +3 -1")))
 
-(ert-deftest diffwalk-test-source-files-are-asked-for-not-stored ()
-  "The files are read when they are wanted, so a refresh re-reads them."
-  (let* ((calls 0)
-         (source (diffwalk-test--source
-                  :entries (lambda () (setq calls (1+ calls))
-                             (list (list :file "a.el"))))))
-    (should (equal (diffwalk-source-files source) '((:file "a.el"))))
-    (diffwalk-source-files source)
-    (should (equal calls 2))))
+(ert-deftest diffwalk-test-label-marks-anything-else ()
+  "Added, deleted, untracked: one letter, git's own."
+  (should (equal (substring-no-properties
+                  (diffwalk-label
+                   '(:name "a.el" :status "A" :added 9 :deleted 0)))
+                 "a.el A +9"))
+  (should (equal (substring-no-properties
+                  (diffwalk-label '(:name "new.el" :status "?")))
+                 "new.el ?")))
 
-(ert-deftest diffwalk-test-source-tree-folds-the-files-it-read ()
-  "The nodes to draw and the files to count, out of the one reading."
-  (let* ((source (diffwalk-test--source
-                  :entries (lambda () (list (list :file "src/a.el" :added 2)))))
-         (tree (diffwalk-source-tree source)))
-    (should (equal (diffwalk-test--shape (car tree)) '(("src" "a.el"))))
-    (should (equal (cdr tree) '((:file "src/a.el" :added 2))))))
+(ert-deftest diffwalk-test-label-names-where-a-rename-came-from ()
+  "The marker says it moved; only the old path says what it was."
+  (should (equal (substring-no-properties
+                  (diffwalk-label
+                   '(:name "new.el" :status "R100" :from "src/old.el"
+                     :added 1 :deleted 1)))
+                 "new.el R +1 -1 <- src/old.el")))
 
-(ert-deftest diffwalk-test-revision-source-answers-for-the-worktree ()
-  "Its label is the revision, and the diff buffer is its own to drive."
-  (let ((source (diffwalk-revision-source "/tmp/wt" "origin/master")))
-    (should (equal (diffwalk-source-label source) "origin/master"))
-    (should (equal (diffwalk-source-root source) "/tmp/wt"))
-    (should (diffwalk-source-own source))))
+(ert-deftest diffwalk-test-label-says-bin-instead-of-counting ()
+  "git will not count a binary file, so neither does the tree."
+  (should (equal (substring-no-properties
+                  (diffwalk-label '(:name "logo.png" :status "M" :binary t)))
+                 "logo.png bin")))
 
-(ert-deftest diffwalk-test-revision-source-passes-the-untracked-flag-on ()
-  "Which is the caller's choice, carried as far as `diffwalk-changes'."
-  (let (asked)
-    (diffwalk-test--with-stubs
-        ((diffwalk-changes (lambda (_root _revision &optional untracked)
-                             (setq asked untracked) nil)))
-      (diffwalk-source-files (diffwalk-revision-source "/tmp/wt" "HEAD" t))
-      (should asked)
-      (diffwalk-source-files (diffwalk-revision-source "/tmp/wt" "HEAD"))
-      (should-not asked))))
+(ert-deftest diffwalk-test-label-of-a-directory-counts-its-subtree ()
+  "What a folded directory is hiding, so a collapsed tree still says it."
+  (should (equal (substring-no-properties
+                  (diffwalk-label '(:name "src" :dir t :added 8 :deleted 44)))
+                 "src +8 -44")))
 
-(ert-deftest diffwalk-test-revision-source-diff-refuses-an-empty-answer ()
-  "Magit returning no buffer is an error here, not a nil the pane carries."
-  (diffwalk-test--with-stubs
-      ((magit-diff-arguments (lambda (&rest _) nil))
-       (magit-diff-range (lambda (&rest _) nil)))
-    (should-error
-     (diffwalk-source-diff-buffer (diffwalk-revision-source "/tmp/wt" "HEAD")))))
+(ert-deftest diffwalk-test-header-names-the-source-and-the-totals ()
+  "What the tree is of, said once, where it cannot scroll away."
+  (should (equal (substring-no-properties
+                  (diffwalk--header "a..b" '(2 5 1)))
+                 " a..b  2 files +5 -1")))
 
-(ert-deftest diffwalk-test-buffer-source-borrows-rather-than-owns ()
-  "The buffer belongs to whoever opened it: not the source's to kill."
-  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
-    (unwind-protect
-        (let ((source (diffwalk-buffer-source buffer "/tmp/wt")))
-          (should-not (diffwalk-source-own source))
-          (should (eq (diffwalk-source-diff-buffer source) buffer)))
-      (kill-buffer buffer))))
+(ert-deftest diffwalk-test-header-says-file-for-one-file ()
+  "One file, not one files."
+  (should (string-match-p
+           "1 file " (substring-no-properties
+                      (diffwalk--header "HEAD" '(1 1 0))))))
 
-(ert-deftest diffwalk-test-buffer-source-reads-the-files-out-of-the-diff ()
-  "Not out of git: the sections are what the buffer actually holds."
-  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
-    (unwind-protect
-        (diffwalk-test--with-sections
-            (list (diffwalk-test--washed
-                   "a.el" :source nil :binary nil :header "diff --git a.el a.el\n"
-                   :start 1 :end 1))
-          (should (equal (mapcar (lambda (f) (plist-get f :file))
-                                 (diffwalk-source-files
-                                  (diffwalk-buffer-source buffer "/tmp/wt")))
-                         '("a.el"))))
-      (kill-buffer buffer))))
+(ert-deftest diffwalk-test-buffer-name-says-which-diff ()
+  "One fixed name is what limits a tree to one."
+  (should (equal (diffwalk-buffer-name
+                  (diffwalk-test--source :label "a..b"))
+                 "*diffwalk: a..b*")))
 
-(ert-deftest diffwalk-test-buffer-label-prefers-the-range-then-the-revision ()
-  "What magit itself recorded the buffer is of, and the name as a last resort."
-  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
+;;;; Node keys
+
+(ert-deftest diffwalk-test-node-key-is-the-path-without-a-group ()
+  "A diff buffer holds each path once."
+  (should (equal (diffwalk--node-key '(:path "/tmp/wt/a.el"))
+                 "/tmp/wt/a.el")))
+
+(ert-deftest diffwalk-test-node-key-carries-the-group ()
+  "The same path staged and unstaged is two lines, not one key."
+  (should-not (equal (diffwalk--node-key
+                      '(:path "/tmp/wt/a.el" :group "Staged"))
+                     (diffwalk--node-key
+                      '(:path "/tmp/wt/a.el" :group "Unstaged")))))
+
+;;;; Claiming the diff
+
+(defmacro diffwalk-test--with-buffers (&rest body)
+  "Run BODY with `diff' and `pane' bound to fresh buffers."
+  (declare (indent 0))
+  `(let ((diff (generate-new-buffer " *diffwalk-test-diff*"))
+         (pane (generate-new-buffer " *diffwalk-test-pane*")))
+     (unwind-protect
+         (progn
+           (with-current-buffer pane
+             (setq-local diffwalk--source (diffwalk-test--source)
+                         diffwalk--diff-buffer diff))
+           ,@body)
+       (kill-buffer diff)
+       (kill-buffer pane))))
+
+(ert-deftest diffwalk-test-claim-points-the-diff-at-its-tree ()
+  "How a second call finds the tree a buffer already has."
+  (diffwalk-test--with-buffers
+    (diffwalk--claim diff pane)
+    (should (eq (diffwalk--pane-of diff) pane))
+    (should (buffer-local-value 'diffwalk-diff-mode diff))))
+
+(ert-deftest diffwalk-test-release-hands-the-diff-back ()
+  "No pane, no keys: a diff no tree navigates is magit's own."
+  (diffwalk-test--with-buffers
+    (diffwalk--claim diff pane)
+    (diffwalk--release diff)
+    (should-not (diffwalk--pane-of diff))
+    (should-not (buffer-local-value 'diffwalk-diff-mode diff))))
+
+(ert-deftest diffwalk-test-a-dead-pane-is-not-one ()
+  "A killed tree leaves the pointer behind; it is not a tree."
+  (let ((diff (generate-new-buffer " *diffwalk-test-diff*"))
+        (pane (generate-new-buffer " *diffwalk-test-pane*")))
     (unwind-protect
         (progn
-          (with-current-buffer buffer
-            (setq-local magit-buffer-range "a..b")
-            (setq-local magit-buffer-revision "deadbee"))
-          (should (equal (diffwalk-buffer-label buffer) "a..b"))
-          (with-current-buffer buffer (setq-local magit-buffer-range nil))
-          (should (equal (diffwalk-buffer-label buffer) "deadbee"))
-          (with-current-buffer buffer (setq-local magit-buffer-revision nil))
-          (should (equal (diffwalk-buffer-label buffer) (buffer-name buffer))))
-      (kill-buffer buffer))))
+          (with-current-buffer pane
+            (setq-local diffwalk--source (diffwalk-test--source)))
+          (diffwalk--claim diff pane)
+          (kill-buffer pane)
+          (should-not (diffwalk--pane-of diff)))
+      (kill-buffer diff))))
 
-(ert-deftest diffwalk-test-buffer-source-needs-a-repository ()
-  "No root given and none to find: there is nothing to key the paths by."
-  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
-    (unwind-protect
-        (diffwalk-test--with-stubs ((magit-toplevel (lambda (&rest _) nil)))
-          (should-error (diffwalk-buffer-source buffer)))
-      (kill-buffer buffer))))
+(ert-deftest diffwalk-test-claim-watches-for-magits-refresh ()
+  "magit hands out new section objects on every refresh, and a tree holds
+them."
+  (diffwalk-test--with-buffers
+    (diffwalk--claim diff pane)
+    (should (memq #'diffwalk-refresh-for-diff
+                  (buffer-local-value 'magit-refresh-buffer-hook diff)))
+    (diffwalk--release diff)
+    (should-not (memq #'diffwalk-refresh-for-diff
+                      (buffer-local-value 'magit-refresh-buffer-hook diff)))))
 
-;;;; Groups
+;;;; Scoping the diff
 
-(defun diffwalk-test--group (type heading files &optional start)
-  "Return a group section of TYPE whose HEADING is at START, holding FILES."
-  (diffwalk-test--section type heading (or start 1) files))
+(defun diffwalk-test--section (start end)
+  "Return a stand-in for a magit section spanning START to END."
+  (list :start start :end end))
 
-(defmacro diffwalk-test--with-groups (text sections &rest body)
-  "Run BODY with `buffer' holding TEXT and a root whose children are SECTIONS."
-  (declare (indent 2))
-  `(let ((buffer (generate-new-buffer " *diffwalk-test-groups*")))
-     (unwind-protect
-         (diffwalk-test--with-stubs ((diffwalk--oref (diffwalk-test--oref-stub)))
-           (with-current-buffer buffer
-             (insert ,text)
-             (setq-local magit-root-section
-                         (diffwalk-test--section 'status nil 1 ,sections)))
-           ,@body)
-       (kill-buffer buffer))))
+(defun diffwalk-test--oref-stub ()
+  "Return a `diffwalk--oref' stub reading the plists above."
+  (lambda (object slot)
+    (plist-get object (intern (concat ":" (symbol-name slot))))))
 
-(ert-deftest diffwalk-test-file-sections-read-the-parent-they-are-given ()
-  "A status buffer keeps its files a level down, under the group sections."
-  (let ((files (list (diffwalk-test--section 'file "a.el" 10))))
-    (diffwalk-test--with-groups ""
-        (list (diffwalk-test--group 'staged "Staged changes (1)" files))
-      ;; the root's own children are the groups, not the files
-      (should-not (diffwalk-file-sections buffer))
-      (should (equal (diffwalk-test--starts
-                      (diffwalk-file-sections
-                       buffer (cdr (car (diffwalk-group-sections buffer)))))
-                     '(10))))))
+(defmacro diffwalk-test--scoping (narrow &rest body)
+  "Scope a 300-character buffer to one section with NARROW, then run BODY.
+On screen, because `recenter' refuses a buffer its window does not display."
+  (declare (indent 1))
+  `(diffwalk-test--with-frame
+     (let ((buffer (generate-new-buffer " *diffwalk-test-scope*")))
+       (unwind-protect
+           (progn
+             (with-current-buffer buffer (insert (make-string 300 ?x)))
+             (set-window-buffer (selected-window) buffer)
+             (with-current-buffer buffer
+               (diffwalk-test--with-stubs
+                   ((diffwalk--oref (diffwalk-test--oref-stub))
+                    (magit-section-show #'ignore))
+                 (diffwalk--scope
+                  (list (diffwalk-test--section 100 200)) ,narrow))
+               ,@body))
+         (kill-buffer buffer)))))
 
-(ert-deftest diffwalk-test-group-sections-are-the-children-holding-files ()
-  "A stash buffer's notes section holds none, so it is not a group."
-  (diffwalk-test--with-groups ""
-      (list (diffwalk-test--section 'note nil 1 nil)
-            (diffwalk-test--group
-             'staged "Staged" (list (diffwalk-test--section 'file "a.el" 10))))
-    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
-                   '("Staged")))))
+(ert-deftest diffwalk-test-scope-narrows-to-the-sections ()
+  "Narrowed, the window shows the span those sections cover and no more."
+  (diffwalk-test--scoping t
+    (should (equal (list (point-min) (point-max)) '(100 200)))))
 
-(ert-deftest diffwalk-test-group-name-is-the-type-where-magit-has-one ()
-  "`Unstaged changes (3)' carries a count, and a group name is a node's key."
-  (diffwalk-test--with-groups "Unstaged changes (3)\n"
-      (list (diffwalk-test--group
-             'unstaged "x" (list (diffwalk-test--section 'file "a.el" 10))))
-    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
-                   '("Unstaged")))))
+(ert-deftest diffwalk-test-scope-only-scrolls-when-not-narrowing ()
+  "The whole diff stays, with the section at the top of the window."
+  (diffwalk-test--scoping nil
+    (should (equal (list (point-min) (point-max)) '(1 301)))
+    (should (equal (point) 100))))
 
-(ert-deftest diffwalk-test-group-name-of-a-stash-is-its-heading ()
-  "A stash groups under `commit' sections, whose heading is the only name."
-  (diffwalk-test--with-groups "Untracked files\nsomething else\n"
-      (list (diffwalk-test--group
-             'commit "stash@{0}^3"
-             (list (diffwalk-test--section 'file "new.el" 10))))
-    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
-                   '("Untracked files")))))
+(ert-deftest diffwalk-test-widen-gives-the-diff-its-range-back ()
+  "What closing a tree owes the buffer it borrowed."
+  (diffwalk-test--with-buffers
+    (with-current-buffer diff
+      (insert (make-string 300 ?x))
+      (narrow-to-region 100 200))
+    (with-current-buffer pane (diffwalk--widen))
+    (with-current-buffer diff
+      (should (equal (list (point-min) (point-max)) '(1 301))))))
 
-(ert-deftest diffwalk-test-grouped-p-is-false-for-a-diff-buffer ()
-  "Its files are the root's own children: there is nothing to group."
-  (diffwalk-test--with-diff
-      (list (diffwalk-test--section 'file "a.el" 10))
-    (should-not (diffwalk-grouped-p buffer))))
+;;;; The pair of windows
 
-(ert-deftest diffwalk-test-grouped-p-is-true-for-a-status-buffer ()
-  "Its files are a level down, which is what the group layer is for."
-  (diffwalk-test--with-groups ""
-      (list (diffwalk-test--group
-             'staged "Staged" (list (diffwalk-test--section 'file "a.el" 10))))
-    (should (diffwalk-grouped-p buffer))))
+(defmacro diffwalk-test--with-frame (&rest body)
+  "Run BODY with the frame's layout put back afterwards."
+  (declare (indent 0))
+  `(let ((config (current-window-configuration)))
+     (unwind-protect (progn ,@body)
+       (set-window-configuration config))))
 
-(ert-deftest diffwalk-test-group-changes-carry-the-group-they-came-from ()
-  "The same path staged and unstaged is two files, not one read twice."
-  (diffwalk-test--with-groups ""
-      (list (diffwalk-test--group
-             'unstaged "x"
-             (list (diffwalk-test--washed "a.el" :source nil :binary nil
-                                          :header "" :start 1 :end 1)))
-            (diffwalk-test--group
-             'staged "y"
-             (list (diffwalk-test--washed "a.el" :source nil :binary nil
-                                          :header "" :start 1 :end 1))))
-    (let ((files (diffwalk-group-changes buffer)))
-      (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
-                     '("a.el" "a.el")))
-      (should (equal (mapcar (lambda (f) (plist-get f :group)) files)
-                     '("Unstaged" "Staged"))))))
+(ert-deftest diffwalk-test-display-puts-the-tree-beside-its-diff ()
+  "And makes the two one atom, so a second pair cannot land between them."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (set-window-buffer (selected-window) diff)
+      (let ((window (diffwalk--display pane (get-buffer-window diff))))
+        (should (window-live-p window))
+        (should (eq (window-buffer window) pane))
+        (should (window-parameter window 'window-atom))))))
 
-(ert-deftest diffwalk-test-build-groups-in-the-order-magit-wrote-them ()
-  "Not the order `seq-group-by' has: the tree reads like the buffer."
-  (should (equal (mapcar (lambda (node) (plist-get node :name))
-                         (diffwalk-build
-                          '((:file "a.el" :group "Unstaged")
-                            (:file "b.el" :group "Staged")
-                            (:file "c.el" :group "Unstaged"))
-                          "/tmp/wt"))
-                 '("Unstaged" "Staged"))))
+(ert-deftest diffwalk-test-display-reuses-a-window-it-already-has ()
+  "Re-reading a tree is not a second window for it."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (set-window-buffer (selected-window) diff)
+      (let* ((first (diffwalk--display pane (get-buffer-window diff)))
+             (again (diffwalk--display pane (get-buffer-window diff))))
+        (should (eq first again))))))
 
-(ert-deftest diffwalk-test-build-groups-hold-their-own-files ()
-  "One group's tree is its own files and no others."
-  (let ((groups (diffwalk-build '((:file "src/a.el" :group "Unstaged")
-                                  (:file "src/b.el" :group "Staged"))
-                                "/tmp/wt")))
-    (should (equal (diffwalk-test--shape (plist-get (car groups) :children))
-                   '(("src" "a.el"))))
-    (should (equal (diffwalk-test--shape (plist-get (cadr groups) :children))
-                   '(("src" "b.el"))))))
+(ert-deftest diffwalk-test-close-takes-the-tree-window-and-no-other ()
+  "`delete-window' refuses a member of an atom rooted at the frame's root
+window, which one pair alone always is."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (set-window-buffer (selected-window) diff)
+      (diffwalk--display pane (get-buffer-window diff))
+      (diffwalk--claim diff pane)
+      (diffwalk-close pane)
+      (should-not (get-buffer-window pane))
+      (should (get-buffer-window diff)))))
 
-(ert-deftest diffwalk-test-build-groups-carry-their-subtree-counts ()
-  "A folded group still says how much is under it."
-  (let ((group (car (diffwalk-build
-                     '((:file "a.el" :group "Staged" :added 3 :deleted 1)
-                       (:file "b.el" :group "Staged" :added 2 :deleted 0))
-                     "/tmp/wt"))))
-    (should (equal (list (plist-get group :added) (plist-get group :deleted))
-                   '(5 1)))))
+(ert-deftest diffwalk-test-close-releases-the-diff ()
+  "Widened, unclaimed, and still alive: it was never the tree's to kill."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (with-current-buffer diff
+        (insert (make-string 300 ?x))
+        (narrow-to-region 100 200))
+      (set-window-buffer (selected-window) diff)
+      (diffwalk--display pane (get-buffer-window diff))
+      (diffwalk--claim diff pane)
+      (diffwalk-close pane)
+      (should (buffer-live-p diff))
+      (should-not (diffwalk--pane-of diff))
+      (with-current-buffer diff
+        (should (equal (list (point-min) (point-max)) '(1 301)))))))
 
-(ert-deftest diffwalk-test-build-groups-tag-every-node-under-them ()
-  "A node's key is its path, and two groups hold the same paths."
-  (let* ((diffwalk-collapse-dirs nil)
-         (group (car (diffwalk-build '((:file "src/a.el" :group "Staged"))
-                                     "/tmp/wt")))
-         (dir (car (plist-get group :children)))
-         (file (car (plist-get dir :children))))
-    (should (equal (plist-get dir :name) "src"))
-    (should (equal (plist-get dir :group) "Staged"))
-    (should (equal (plist-get file :group) "Staged"))))
+(ert-deftest diffwalk-test-close-runs-its-hook-in-the-tree ()
+  "Where a consumer undoes whatever it did when the tree opened."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (let (where)
+        (let ((diffwalk-close-hook
+               (list (lambda () (setq where (current-buffer))))))
+          (set-window-buffer (selected-window) diff)
+          (diffwalk--display pane (get-buffer-window diff))
+          (diffwalk--claim diff pane)
+          (diffwalk-close pane))
+        (should (eq where pane))))))
 
-(ert-deftest diffwalk-test-build-stays-flat-without-a-group ()
-  "A diff buffer's files have none, and grow no group node for it."
-  (should (equal (diffwalk-test--shape
-                  (diffwalk-build '((:file "a.el" :group nil)) "/tmp/wt"))
-                 '("a.el"))))
+(ert-deftest diffwalk-test-close-refuses-where-there-is-no-tree ()
+  "The key says so rather than closing something else."
+  (with-temp-buffer
+    (should-error (diffwalk-close) :type 'user-error)))
 
-(ert-deftest diffwalk-test-buffer-source-reads-the-groups-when-there-are-any ()
-  "The source answers the same way for either buffer; the shape differs."
-  (diffwalk-test--with-groups ""
-      (list (diffwalk-test--group
-             'staged "x"
-             (list (diffwalk-test--washed "a.el" :source nil :binary nil
-                                          :header "" :start 1 :end 1))))
-    (let ((files (diffwalk-source-files
-                  (diffwalk-buffer-source buffer "/tmp/wt"))))
-      (should (equal (mapcar (lambda (f) (plist-get f :group)) files)
-                     '("Staged"))))))
+;;;; The command
+
+(ert-deftest diffwalk-test-no-source-outside-a-diff-buffer ()
+  "A buffer holding no diff has no files to list."
+  (with-temp-buffer
+    (fundamental-mode)
+    (should-not (diffwalk--source-here))))
+
+(ert-deftest diffwalk-test-the-command-closes-where-there-is-no-diff ()
+  "`SPC g T' in an ordinary buffer puts a tree away rather than failing."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (set-window-buffer (selected-window) diff)
+      (diffwalk--display pane (get-buffer-window diff))
+      (diffwalk--claim diff pane)
+      (with-temp-buffer
+        (fundamental-mode)
+        (diffwalk))
+      (should-not (get-buffer-window pane)))))
+
+(ert-deftest diffwalk-test-back-falls-back-with-no-tree-on-screen ()
+  "A diff no tree navigates is magit's own, and so are its keys."
+  (with-temp-buffer
+    (insert "one\ntwo\n")
+    (goto-char (point-min))
+    (let (ran)
+      (diffwalk-test--with-stubs
+          ((diffwalk--unclaimed-binding
+            (lambda (_keys) (lambda () (interactive) (setq ran t)))))
+        (diffwalk-back))
+      (should ran))))
+
+;;;; Opening
+
+(ert-deftest diffwalk-test-open-reads-the-source-and-claims-the-diff ()
+  "Drawing is treemacs'; what is asserted is what the tree was handed."
+  (diffwalk-test--with-frame
+    (let ((diff (generate-new-buffer " *diffwalk-test-diff*"))
+          (drawn nil))
+      (unwind-protect
+          (diffwalk-test--with-stubs
+              ((diffwalk--define #'ignore)
+               (treemacs-node-at-point #'ignore)
+               (diffwalk--render
+                (lambda (source d items files narrow)
+                  (setq drawn (list source d items files narrow))
+                  (setq-local diffwalk--source source
+                              diffwalk--diff-buffer d))))
+            (set-window-buffer (selected-window) diff)
+            (let* ((source (diffwalk-test--source))
+                   (pane (diffwalk--open source diff)))
+              (unwind-protect
+                  (progn
+                    (should (eq (nth 1 drawn) diff))
+                    (should (equal (mapcar (lambda (f) (plist-get f :file))
+                                           (nth 3 drawn))
+                                   '("a.el")))
+                    ;; borrowed, so it does not narrow what it was handed
+                    (should-not (nth 4 drawn))
+                    (should (eq (diffwalk--pane-of diff) pane)))
+                (kill-buffer pane))))
+        (kill-buffer diff)))))
+
+(ert-deftest diffwalk-test-open-narrows-a-diff-it-owns ()
+  "A tree that built its own diff may narrow it; a borrowed one may not."
+  (diffwalk-test--with-frame
+    (let ((diff (generate-new-buffer " *diffwalk-test-diff*"))
+          (narrow nil))
+      (unwind-protect
+          (diffwalk-test--with-stubs
+              ((diffwalk--define #'ignore)
+               (treemacs-node-at-point #'ignore)
+               (diffwalk--render
+                (lambda (source d _items _files n)
+                  (setq narrow n)
+                  (setq-local diffwalk--source source
+                              diffwalk--diff-buffer d))))
+            (set-window-buffer (selected-window) diff)
+            (let* ((diffwalk-narrow t)
+                   (source (diffwalk-test--source :own t))
+                   (pane (diffwalk--open source diff)))
+              (unwind-protect (should narrow)
+                (kill-buffer pane))))
+        (kill-buffer diff)))))
 
 (provide 'diffwalk-test)
 ;;; diffwalk-test.el ends here
