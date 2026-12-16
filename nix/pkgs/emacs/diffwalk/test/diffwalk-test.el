@@ -408,7 +408,7 @@ built by `diffwalk-test--section' carry."
   (declare (indent 1))
   `(diffwalk-test--with-stubs
        ((diffwalk--oref (diffwalk-test--oref-stub))
-        (diffwalk-file-sections (lambda (_buffer) ,sections)))
+        (diffwalk-file-sections (lambda (_buffer &optional _parent) ,sections)))
      ,@body))
 
 (ert-deftest diffwalk-test-patch-status-reads-the-header ()
@@ -456,7 +456,7 @@ built by `diffwalk-test--section' carry."
                :start (point-min) :end (point-max)))
       (should (equal (diffwalk-diff-changes (current-buffer))
                      '((:file "a.el" :status "M" :from nil
-                        :added 1 :deleted 1 :binary nil)))))))
+                        :added 1 :deleted 1 :binary nil :group nil)))))))
 
 (ert-deftest diffwalk-test-patch-changes-keep-a-renames-source ()
   "The new name is listed, with where it came from beside it."
@@ -601,6 +601,151 @@ built by `diffwalk-test--section' carry."
         (diffwalk-test--with-stubs ((magit-toplevel (lambda (&rest _) nil)))
           (should-error (diffwalk-buffer-source buffer)))
       (kill-buffer buffer))))
+
+;;;; Groups
+
+(defun diffwalk-test--group (type heading files &optional start)
+  "Return a group section of TYPE whose HEADING is at START, holding FILES."
+  (diffwalk-test--section type heading (or start 1) files))
+
+(defmacro diffwalk-test--with-groups (text sections &rest body)
+  "Run BODY with `buffer' holding TEXT and a root whose children are SECTIONS."
+  (declare (indent 2))
+  `(let ((buffer (generate-new-buffer " *diffwalk-test-groups*")))
+     (unwind-protect
+         (diffwalk-test--with-stubs ((diffwalk--oref (diffwalk-test--oref-stub)))
+           (with-current-buffer buffer
+             (insert ,text)
+             (setq-local magit-root-section
+                         (diffwalk-test--section 'status nil 1 ,sections)))
+           ,@body)
+       (kill-buffer buffer))))
+
+(ert-deftest diffwalk-test-file-sections-read-the-parent-they-are-given ()
+  "A status buffer keeps its files a level down, under the group sections."
+  (let ((files (list (diffwalk-test--section 'file "a.el" 10))))
+    (diffwalk-test--with-groups ""
+        (list (diffwalk-test--group 'staged "Staged changes (1)" files))
+      ;; the root's own children are the groups, not the files
+      (should-not (diffwalk-file-sections buffer))
+      (should (equal (diffwalk-test--starts
+                      (diffwalk-file-sections
+                       buffer (cdr (car (diffwalk-group-sections buffer)))))
+                     '(10))))))
+
+(ert-deftest diffwalk-test-group-sections-are-the-children-holding-files ()
+  "A stash buffer's notes section holds none, so it is not a group."
+  (diffwalk-test--with-groups ""
+      (list (diffwalk-test--section 'note nil 1 nil)
+            (diffwalk-test--group
+             'staged "Staged" (list (diffwalk-test--section 'file "a.el" 10))))
+    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
+                   '("Staged")))))
+
+(ert-deftest diffwalk-test-group-name-is-the-type-where-magit-has-one ()
+  "`Unstaged changes (3)' carries a count, and a group name is a node's key."
+  (diffwalk-test--with-groups "Unstaged changes (3)\n"
+      (list (diffwalk-test--group
+             'unstaged "x" (list (diffwalk-test--section 'file "a.el" 10))))
+    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
+                   '("Unstaged")))))
+
+(ert-deftest diffwalk-test-group-name-of-a-stash-is-its-heading ()
+  "A stash groups under `commit' sections, whose heading is the only name."
+  (diffwalk-test--with-groups "Untracked files\nsomething else\n"
+      (list (diffwalk-test--group
+             'commit "stash@{0}^3"
+             (list (diffwalk-test--section 'file "new.el" 10))))
+    (should (equal (mapcar #'car (diffwalk-group-sections buffer))
+                   '("Untracked files")))))
+
+(ert-deftest diffwalk-test-grouped-p-is-false-for-a-diff-buffer ()
+  "Its files are the root's own children: there is nothing to group."
+  (diffwalk-test--with-diff
+      (list (diffwalk-test--section 'file "a.el" 10))
+    (should-not (diffwalk-grouped-p buffer))))
+
+(ert-deftest diffwalk-test-grouped-p-is-true-for-a-status-buffer ()
+  "Its files are a level down, which is what the group layer is for."
+  (diffwalk-test--with-groups ""
+      (list (diffwalk-test--group
+             'staged "Staged" (list (diffwalk-test--section 'file "a.el" 10))))
+    (should (diffwalk-grouped-p buffer))))
+
+(ert-deftest diffwalk-test-group-changes-carry-the-group-they-came-from ()
+  "The same path staged and unstaged is two files, not one read twice."
+  (diffwalk-test--with-groups ""
+      (list (diffwalk-test--group
+             'unstaged "x"
+             (list (diffwalk-test--washed "a.el" :source nil :binary nil
+                                          :header "" :start 1 :end 1)))
+            (diffwalk-test--group
+             'staged "y"
+             (list (diffwalk-test--washed "a.el" :source nil :binary nil
+                                          :header "" :start 1 :end 1))))
+    (let ((files (diffwalk-group-changes buffer)))
+      (should (equal (mapcar (lambda (f) (plist-get f :file)) files)
+                     '("a.el" "a.el")))
+      (should (equal (mapcar (lambda (f) (plist-get f :group)) files)
+                     '("Unstaged" "Staged"))))))
+
+(ert-deftest diffwalk-test-build-groups-in-the-order-magit-wrote-them ()
+  "Not the order `seq-group-by' has: the tree reads like the buffer."
+  (should (equal (mapcar (lambda (node) (plist-get node :name))
+                         (diffwalk-build
+                          '((:file "a.el" :group "Unstaged")
+                            (:file "b.el" :group "Staged")
+                            (:file "c.el" :group "Unstaged"))
+                          "/tmp/wt"))
+                 '("Unstaged" "Staged"))))
+
+(ert-deftest diffwalk-test-build-groups-hold-their-own-files ()
+  "One group's tree is its own files and no others."
+  (let ((groups (diffwalk-build '((:file "src/a.el" :group "Unstaged")
+                                  (:file "src/b.el" :group "Staged"))
+                                "/tmp/wt")))
+    (should (equal (diffwalk-test--shape (plist-get (car groups) :children))
+                   '(("src" "a.el"))))
+    (should (equal (diffwalk-test--shape (plist-get (cadr groups) :children))
+                   '(("src" "b.el"))))))
+
+(ert-deftest diffwalk-test-build-groups-carry-their-subtree-counts ()
+  "A folded group still says how much is under it."
+  (let ((group (car (diffwalk-build
+                     '((:file "a.el" :group "Staged" :added 3 :deleted 1)
+                       (:file "b.el" :group "Staged" :added 2 :deleted 0))
+                     "/tmp/wt"))))
+    (should (equal (list (plist-get group :added) (plist-get group :deleted))
+                   '(5 1)))))
+
+(ert-deftest diffwalk-test-build-groups-tag-every-node-under-them ()
+  "A node's key is its path, and two groups hold the same paths."
+  (let* ((diffwalk-collapse-dirs nil)
+         (group (car (diffwalk-build '((:file "src/a.el" :group "Staged"))
+                                     "/tmp/wt")))
+         (dir (car (plist-get group :children)))
+         (file (car (plist-get dir :children))))
+    (should (equal (plist-get dir :name) "src"))
+    (should (equal (plist-get dir :group) "Staged"))
+    (should (equal (plist-get file :group) "Staged"))))
+
+(ert-deftest diffwalk-test-build-stays-flat-without-a-group ()
+  "A diff buffer's files have none, and grow no group node for it."
+  (should (equal (diffwalk-test--shape
+                  (diffwalk-build '((:file "a.el" :group nil)) "/tmp/wt"))
+                 '("a.el"))))
+
+(ert-deftest diffwalk-test-buffer-source-reads-the-groups-when-there-are-any ()
+  "The source answers the same way for either buffer; the shape differs."
+  (diffwalk-test--with-groups ""
+      (list (diffwalk-test--group
+             'staged "x"
+             (list (diffwalk-test--washed "a.el" :source nil :binary nil
+                                          :header "" :start 1 :end 1))))
+    (let ((files (diffwalk-source-files
+                  (diffwalk-buffer-source buffer "/tmp/wt"))))
+      (should (equal (mapcar (lambda (f) (plist-get f :group)) files)
+                     '("Staged"))))))
 
 (provide 'diffwalk-test)
 ;;; diffwalk-test.el ends here

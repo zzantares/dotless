@@ -34,6 +34,31 @@ Both sources answer a list of file plists:
 | `diffwalk-parse-numstat` | `git diff --numstat -z`, binaries as nil |
 | `diffwalk-untracked-entry` | The plist for a file git has no version of |
 | `diffwalk-patch-status` | The status letter a diff header implies |
+| `diffwalk-group-sections` | A status or stash buffer's groups, as (NAME . SECTION) |
+| `diffwalk-group-changes` | Every group's files, each tagged with its `:group` |
+| `diffwalk-grouped-p` | Whether a buffer keeps its files under groups |
+
+## Groups
+
+A `magit-diff` or `magit-revision` buffer keeps its file sections as the root's
+own children. A `magit-status` buffer keeps them one level down, under
+`unstaged`, `staged` and `untracked`; a `magit-stash` buffer under sections of
+type `commit` whose headings read "Staged", "Unstaged" and "Untracked files".
+
+A group is detected structurally - a child of the root that holds file sections
+of its own - so the same code covers both, with no type whitelist to fall behind
+magit. The group's name comes from its type where magit has one, because the
+heading carries a file count that changes on every refresh and a group name is a
+node's key. A stash falls back to the heading, which carries no count.
+
+`diffwalk-build` grows one node per group when the files carry a `:group`, each
+with its own directory tree under it and its subtree's counts on it. Every node
+inside is tagged with the group, including the directories between: a node's key
+is its path, and `src/` appears under Staged and under Unstaged both.
+
+The same path in two groups is therefore two files and two lines. That is
+correct - they are two different diffs of it - and it is what keeps one tree
+line pointing at exactly one magit section.
 
 ## The source protocol
 

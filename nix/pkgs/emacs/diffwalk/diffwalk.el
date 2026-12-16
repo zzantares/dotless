@@ -188,17 +188,21 @@ before calling.  With UNTRACKED the untracked files are listed too."
 
 ;;;; Reading the diff out of a magit buffer
 
-(defun diffwalk-file-sections (buffer)
-  "Return BUFFER's own file sections, in the order the diff wrote them.
+(defun diffwalk-file-sections (buffer &optional parent)
+  "Return PARENT's own file sections, in the order the diff wrote them.
+PARENT defaults to BUFFER's root section, whose own children they are in a
+diff or a revision buffer.  A status or a stash buffer keeps them one level
+down instead, under the group sections `diffwalk-group-sections' finds.
+
 The diff's own, never the diffstat's: those name the same files and are
 children of the diffstat section rather than of the root."
   (with-current-buffer buffer
-    (seq-filter
-     (lambda (section)
-       (and (eq (diffwalk--oref section 'type) 'file)
-            (stringp (diffwalk--oref section 'value))))
-     (and magit-root-section
-          (diffwalk--oref magit-root-section 'children)))))
+    (let ((parent (or parent magit-root-section)))
+      (seq-filter
+       (lambda (section)
+         (and (eq (diffwalk--oref section 'type) 'file)
+              (stringp (diffwalk--oref section 'value))))
+       (and parent (diffwalk--oref parent 'children))))))
 
 (defun diffwalk-node-sections (all node root)
   "Return the sections of ALL that NODE's changes are in, in diff order.
@@ -249,11 +253,15 @@ every `+' and `-' line between the two is a changed line."
         (forward-line 1)))
     (cons added deleted)))
 
-(defun diffwalk-diff-changes (buffer)
+(defun diffwalk-diff-changes (buffer &optional parent group)
   "Return a plist per file in BUFFER's washed diff.
 What `diffwalk-changes' returns for a revision, read back out of the diff
 instead: a patch has no revision to ask git about, and the tree and the diff
-cannot then disagree about what it holds."
+cannot then disagree about what it holds.
+
+PARENT is the section whose files to read, BUFFER's root by default.  GROUP
+names the group they belong to, and is carried on every file: a status buffer
+holds the same path twice, and the two are not one file."
   (with-current-buffer buffer
     (save-restriction
       (widen)
@@ -271,8 +279,65 @@ cannot then disagree about what it holds."
                  :from source
                  :added (car counts)
                  :deleted (cdr counts)
-                 :binary (and binary t))))
-       (diffwalk-file-sections buffer)))))
+                 :binary (and binary t)
+                 :group group)))
+       (diffwalk-file-sections buffer parent)))))
+
+;;;; The groups a status or a stash buffer keeps its files under
+
+(defun diffwalk--section-heading (section)
+  "Return the first line of SECTION, which is the heading magit wrote."
+  (save-excursion
+    (goto-char (diffwalk--oref section 'start))
+    (string-trim (buffer-substring-no-properties
+                  (line-beginning-position) (line-end-position)))))
+
+(defconst diffwalk--group-types '(unstaged staged untracked tracked)
+  "Section types a status buffer groups its files under.
+Named rather than read off the heading, whose wording carries a file count
+that changes on every refresh - and a group's name is a node's key.")
+
+(defun diffwalk-group-name (section)
+  "Return what to call SECTION as a group.
+Its type where magit has one for the job, else its heading: a stash buffer
+groups under sections of type `commit', whose heading is `Staged',
+`Unstaged' or `Untracked files' and carries no count."
+  (let ((type (diffwalk--oref section 'type)))
+    (if (memq type diffwalk--group-types)
+        (capitalize (symbol-name type))
+      (let ((heading (diffwalk--section-heading section)))
+        (if (string-empty-p heading) (symbol-name type) heading)))))
+
+(defun diffwalk-group-sections (buffer)
+  "Return BUFFER's group sections as (NAME . SECTION), in the order written.
+A group is a child of the root holding file sections of its own, which is
+what a status buffer's `unstaged' and `staged' are, and what a stash
+buffer's per-commit sections are.  Nil in a diff or a revision buffer, whose
+files are the root's own children."
+  (with-current-buffer buffer
+    (delq nil
+          (mapcar
+           (lambda (section)
+             (and (diffwalk-file-sections buffer section)
+                  (cons (diffwalk-group-name section) section)))
+           (and magit-root-section
+                (diffwalk--oref magit-root-section 'children))))))
+
+(defun diffwalk-grouped-p (buffer)
+  "Whether BUFFER keeps its files under groups rather than at its root."
+  (and (null (diffwalk-file-sections buffer))
+       (diffwalk-group-sections buffer)
+       t))
+
+(defun diffwalk-group-changes (buffer)
+  "Return a plist per file in every one of BUFFER's groups, groups included.
+The same path under two groups is two files, each carrying the `:group' it
+was read from: they are two diffs of it, and a tree line stands for one
+section."
+  (seq-mapcat
+   (lambda (group)
+     (diffwalk-diff-changes buffer (cdr group) (car group)))
+   (diffwalk-group-sections buffer)))
 
 ;;;; Folding the paths into a tree
 
@@ -353,7 +418,7 @@ be read - adds nothing, the way it adds nothing to the totals."
                :children children))))
    nodes))
 
-(defun diffwalk-build (files root)
+(defun diffwalk--build-flat (files root)
   "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
   (diffwalk--roll-up
    (diffwalk--collapse
@@ -362,6 +427,59 @@ be read - adds nothing, the way it adds nothing to the totals."
                (cons (split-string (plist-get file :file) "/" t) file))
              files)
      root))))
+
+(defun diffwalk--tag-group (nodes group)
+  "Return NODES with GROUP on every one of them, at every depth.
+A node's key is its path, and two groups hold the same paths: without the
+group on the directories between, `src' under Staged and `src' under
+Unstaged are one key."
+  (mapcar
+   (lambda (node)
+     (let ((node (plist-put (copy-sequence node) :group group)))
+       (if (plist-get node :dir)
+           (plist-put node :children
+                      (diffwalk--tag-group (plist-get node :children) group))
+         node)))
+   nodes))
+
+(defun diffwalk--group-order (files)
+  "Return the groups FILES name, in the order they first appear.
+Which is the order magit wrote them in, `seq-group-by' having its own."
+  (let (order)
+    (dolist (file files (nreverse order))
+      (let ((group (plist-get file :group)))
+        (unless (member group order)
+          (push group order))))))
+
+(defun diffwalk--build-grouped (files root)
+  "Return one top-level node per group of FILES, each holding its own tree.
+A folded group still says what is under it: its counts are its subtree's."
+  (mapcar
+   (lambda (group)
+     (let ((children
+            (diffwalk--tag-group
+             (diffwalk--build-flat
+              (seq-filter (lambda (file) (equal (plist-get file :group) group))
+                          files)
+              root)
+             group)))
+       (list :name group
+             :path root
+             :dir t
+             :group group
+             :added (diffwalk-sum children :added)
+             :deleted (diffwalk-sum children :deleted)
+             :children children)))
+   (diffwalk--group-order files)))
+
+(defun diffwalk-build (files root)
+  "Return the tree ROOT's FILES fold into, as a list of top-level nodes.
+Files carrying a `:group' fold into one node per group, with their own tree
+under each: a status buffer holds the same path under Staged and under
+Unstaged, and those are two lines."
+  (if (seq-some (lambda (file) (plist-get file :group)) files)
+      (diffwalk--build-grouped files root)
+    (diffwalk--build-flat files root)))
 
 (defun diffwalk-totals (files)
   "Return (COUNT ADDED DELETED) over FILES."
@@ -466,7 +584,10 @@ ROOT defaults to the repository BUFFER is of."
      :label (diffwalk-buffer-label buffer)
      :root root
      :own nil
-     :entries (lambda () (diffwalk-diff-changes buffer))
+     :entries (lambda ()
+                (if (diffwalk-grouped-p buffer)
+                    (diffwalk-group-changes buffer)
+                  (diffwalk-diff-changes buffer)))
      :diff (lambda () buffer))))
 
 (provide 'diffwalk)
