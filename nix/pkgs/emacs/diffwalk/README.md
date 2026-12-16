@@ -35,6 +35,37 @@ Both sources answer a list of file plists:
 | `diffwalk-untracked-entry` | The plist for a file git has no version of |
 | `diffwalk-patch-status` | The status letter a diff header implies |
 
+## The source protocol
+
+A `diffwalk-source` is one place a diff comes from, holding the answers a caller
+needs about it. A caller that holds a source never names the kind of place the
+diff came from, so a new kind is a new source rather than a new branch in the
+caller.
+
+| Slot | Answer |
+| --- | --- |
+| `entries` | called with no arguments, returns the file plists |
+| `diff` | called with no arguments, returns the magit buffer |
+| `label` | what to call it in a header line |
+| `root` | the directory its paths are relative to |
+| `sides` | `(OLD . NEW)`, or nil when they cannot be known |
+| `own` | whether the diff buffer is the source's to narrow and kill |
+| `check-out` | puts a file on disk, or nil when no version of it can be |
+| `visit` | opens one side of a line, or nil for the caller's default |
+
+The first four are required and `diffwalk-make-source` checks them, so a source
+that forgets one fails where it is built rather than where it is read.
+
+Two sources ship:
+
+- `diffwalk-revision-source` - a revision against the worktree. Owns its diff.
+- `diffwalk-buffer-source` - a magit diff buffer already open. Borrowed, so
+  `own` is nil: whoever opened it may not want it narrowed or killed.
+
+`diffwalk-source-files`, `diffwalk-source-diff-buffer` and
+`diffwalk-source-tree` are how a caller asks. Nothing is cached, so a refresh
+is another call.
+
 `diffwalk-changes` is handed the revision as given. A caller that resolves a
 merge base resolves it first - nitpick does, for its trailing `...`.
 

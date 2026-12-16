@@ -481,5 +481,126 @@ built by `diffwalk-test--section' carry."
         (should-not (plist-get change :added))
         (should-not (plist-get change :deleted))))))
 
+;;;; The source protocol
+
+(defun diffwalk-test--source (&rest overrides)
+  "Return a source with OVERRIDES over answers that are good enough."
+  (apply #'diffwalk-make-source
+         (append overrides
+                 (list :entries (lambda () nil)
+                       :diff (lambda () (current-buffer))
+                       :label "HEAD"
+                       :root "/tmp/wt"))))
+
+(ert-deftest diffwalk-test-source-needs-its-four-required-answers ()
+  "A source that forgets one fails where it is built, and says which."
+  (dolist (missing '(:entries :diff :label :root))
+    (let ((args (list :entries (lambda () nil)
+                      :diff (lambda () nil)
+                      :label "HEAD"
+                      :root "/tmp/wt")))
+      (setq args (plist-put (copy-sequence args) missing nil))
+      (should-error (apply #'diffwalk-make-source args)))))
+
+(ert-deftest diffwalk-test-source-keeps-its-optional-answers ()
+  "Sides, ownership, check-out and visit are read back as given."
+  (let* ((check (lambda (&rest _) nil))
+         (source (diffwalk-test--source :sides '("a" . "b") :own t
+                                        :check-out check)))
+    (should (equal (diffwalk-source-sides source) '("a" . "b")))
+    (should (diffwalk-source-own source))
+    (should (eq (diffwalk-source-check-out source) check))
+    (should-not (diffwalk-source-visit source))))
+
+(ert-deftest diffwalk-test-source-files-are-asked-for-not-stored ()
+  "The files are read when they are wanted, so a refresh re-reads them."
+  (let* ((calls 0)
+         (source (diffwalk-test--source
+                  :entries (lambda () (setq calls (1+ calls))
+                             (list (list :file "a.el"))))))
+    (should (equal (diffwalk-source-files source) '((:file "a.el"))))
+    (diffwalk-source-files source)
+    (should (equal calls 2))))
+
+(ert-deftest diffwalk-test-source-tree-folds-the-files-it-read ()
+  "The nodes to draw and the files to count, out of the one reading."
+  (let* ((source (diffwalk-test--source
+                  :entries (lambda () (list (list :file "src/a.el" :added 2)))))
+         (tree (diffwalk-source-tree source)))
+    (should (equal (diffwalk-test--shape (car tree)) '(("src" "a.el"))))
+    (should (equal (cdr tree) '((:file "src/a.el" :added 2))))))
+
+(ert-deftest diffwalk-test-revision-source-answers-for-the-worktree ()
+  "Its label is the revision, and the diff buffer is its own to drive."
+  (let ((source (diffwalk-revision-source "/tmp/wt" "origin/master")))
+    (should (equal (diffwalk-source-label source) "origin/master"))
+    (should (equal (diffwalk-source-root source) "/tmp/wt"))
+    (should (diffwalk-source-own source))))
+
+(ert-deftest diffwalk-test-revision-source-passes-the-untracked-flag-on ()
+  "Which is the caller's choice, carried as far as `diffwalk-changes'."
+  (let (asked)
+    (diffwalk-test--with-stubs
+        ((diffwalk-changes (lambda (_root _revision &optional untracked)
+                             (setq asked untracked) nil)))
+      (diffwalk-source-files (diffwalk-revision-source "/tmp/wt" "HEAD" t))
+      (should asked)
+      (diffwalk-source-files (diffwalk-revision-source "/tmp/wt" "HEAD"))
+      (should-not asked))))
+
+(ert-deftest diffwalk-test-revision-source-diff-refuses-an-empty-answer ()
+  "Magit returning no buffer is an error here, not a nil the pane carries."
+  (diffwalk-test--with-stubs
+      ((magit-diff-arguments (lambda (&rest _) nil))
+       (magit-diff-range (lambda (&rest _) nil)))
+    (should-error
+     (diffwalk-source-diff-buffer (diffwalk-revision-source "/tmp/wt" "HEAD")))))
+
+(ert-deftest diffwalk-test-buffer-source-borrows-rather-than-owns ()
+  "The buffer belongs to whoever opened it: not the source's to kill."
+  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
+    (unwind-protect
+        (let ((source (diffwalk-buffer-source buffer "/tmp/wt")))
+          (should-not (diffwalk-source-own source))
+          (should (eq (diffwalk-source-diff-buffer source) buffer)))
+      (kill-buffer buffer))))
+
+(ert-deftest diffwalk-test-buffer-source-reads-the-files-out-of-the-diff ()
+  "Not out of git: the sections are what the buffer actually holds."
+  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
+    (unwind-protect
+        (diffwalk-test--with-sections
+            (list (diffwalk-test--washed
+                   "a.el" :source nil :binary nil :header "diff --git a.el a.el\n"
+                   :start 1 :end 1))
+          (should (equal (mapcar (lambda (f) (plist-get f :file))
+                                 (diffwalk-source-files
+                                  (diffwalk-buffer-source buffer "/tmp/wt")))
+                         '("a.el"))))
+      (kill-buffer buffer))))
+
+(ert-deftest diffwalk-test-buffer-label-prefers-the-range-then-the-revision ()
+  "What magit itself recorded the buffer is of, and the name as a last resort."
+  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (setq-local magit-buffer-range "a..b")
+            (setq-local magit-buffer-revision "deadbee"))
+          (should (equal (diffwalk-buffer-label buffer) "a..b"))
+          (with-current-buffer buffer (setq-local magit-buffer-range nil))
+          (should (equal (diffwalk-buffer-label buffer) "deadbee"))
+          (with-current-buffer buffer (setq-local magit-buffer-revision nil))
+          (should (equal (diffwalk-buffer-label buffer) (buffer-name buffer))))
+      (kill-buffer buffer))))
+
+(ert-deftest diffwalk-test-buffer-source-needs-a-repository ()
+  "No root given and none to find: there is nothing to key the paths by."
+  (let ((buffer (generate-new-buffer " *diffwalk-test-borrowed*")))
+    (unwind-protect
+        (diffwalk-test--with-stubs ((magit-toplevel (lambda (&rest _) nil)))
+          (should-error (diffwalk-buffer-source buffer)))
+      (kill-buffer buffer))))
+
 (provide 'diffwalk-test)
 ;;; diffwalk-test.el ends here

@@ -16,16 +16,25 @@
 ;; file is a plist of `:file', `:status', `:added', `:deleted', `:binary' and
 ;; `:from', and `diffwalk-build' folds a list of those into a tree.
 ;;
+;; A `diffwalk-source' is one place a diff comes from, holding the answers a
+;; caller needs about it: its files, its magit buffer, what to call it, and
+;; whether the buffer is its own.  A caller that holds a source never names the
+;; kind of place the diff came from.
+;;
 ;; magit is the one dependency, and it is not in scope at build time: the user's
 ;; own Emacs installs it, and a second copy would shadow that one.
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'eieio)
 (require 'seq)
 (require 'subr-x)
 
 (declare-function magit-git-insert "magit-git" (&rest args))
+(declare-function magit-toplevel "magit-git" (&optional directory))
+(declare-function magit-diff-range "magit-diff" (rev-or-range &optional args files))
+(declare-function magit-diff-arguments "magit-diff" (&optional mode))
 (defvar magit-root-section)
 
 ;;;; Options
@@ -359,6 +368,106 @@ be read - adds nothing, the way it adds nothing to the totals."
   (list (length files)
         (diffwalk-sum files :added)
         (diffwalk-sum files :deleted)))
+
+;;;; The source protocol
+
+;; What the pane asks a diff about, however it was come by: a revision against
+;; the worktree, a patch, a pull request, a range, a magit buffer already open.
+;; A pane that holds a source names none of those.
+
+(cl-defstruct (diffwalk-source (:constructor diffwalk--source) (:copier nil))
+  "One place a diff comes from, and the answers it gives about itself.
+
+ENTRIES is called with no arguments and returns the file plists.  DIFF is
+called with no arguments and returns the magit buffer holding the diff; where
+that buffer is displayed is the caller's business, not the source's.  LABEL
+names the source in a header line, ROOT is the directory its paths are
+relative to.
+
+SIDES is the (OLD . NEW) revisions compared, or nil when they cannot be known -
+a patch does not say what it was taken against.  OWN is whether the diff buffer
+is the source's to narrow and kill, which a borrowed one is not.  CHECK-OUT is
+called with a file and a callback to put that file on disk, or nil when no
+version of it can be.  VISIT opens one side of a line, or nil for the caller's
+own default."
+  entries diff label root sides own check-out visit)
+
+(cl-defun diffwalk-make-source (&key entries diff label root
+                                     sides own check-out visit)
+  "Return a `diffwalk-source' of ENTRIES, DIFF, LABEL and ROOT.
+SIDES, OWN, CHECK-OUT and VISIT are the optional answers.  The four required
+ones are checked here, so a source that forgets one fails where it is built
+rather than where the pane reads it."
+  (unless (functionp entries)
+    (error "A diffwalk source needs an `entries' function"))
+  (unless (functionp diff)
+    (error "A diffwalk source needs a `diff' function"))
+  (unless (stringp label)
+    (error "A diffwalk source needs a `label' string"))
+  (unless (stringp root)
+    (error "A diffwalk source needs a `root' directory"))
+  (diffwalk--source :entries entries :diff diff :label label :root root
+                    :sides sides :own own :check-out check-out :visit visit))
+
+(defun diffwalk-source-files (source)
+  "Return SOURCE's file plists."
+  (funcall (diffwalk-source-entries source)))
+
+(defun diffwalk-source-diff-buffer (source)
+  "Return the magit buffer holding SOURCE's diff."
+  (funcall (diffwalk-source-diff source)))
+
+(defun diffwalk-source-tree (source)
+  "Return SOURCE's files folded into a tree, and the files themselves.
+As (NODES . FILES): the nodes are what a pane draws, the files what its
+totals are counted over."
+  (let ((files (diffwalk-source-files source)))
+    (cons (diffwalk-build files (diffwalk-source-root source)) files)))
+
+;;;;; A revision against the worktree
+
+(defun diffwalk-revision-source (root revision &optional untracked)
+  "Return the source comparing REVISION with ROOT's worktree.
+REVISION is handed to git as given: a caller resolving a merge base resolves
+it first.  With UNTRACKED the files git has no version of are listed too."
+  (diffwalk-make-source
+   :label revision
+   :root root
+   :own t
+   :entries (lambda () (diffwalk-changes root revision untracked))
+   ;; No pathspec: one diff of the whole range, and magit would otherwise
+   ;; answer with the pathspec of the last diff read.
+   :diff (lambda ()
+           (let ((default-directory root))
+             (or (magit-diff-range revision (car (magit-diff-arguments)) nil)
+                 (error "Magit returned no diff buffer for %s" revision))))))
+
+;;;;; A magit buffer already open
+
+(defun diffwalk-buffer-label (buffer)
+  "Return what BUFFER's own diff is of, for a header line."
+  (with-current-buffer buffer
+    (or (and (boundp 'magit-buffer-range) magit-buffer-range)
+        (and (boundp 'magit-buffer-revision) magit-buffer-revision)
+        (buffer-name buffer))))
+
+(defun diffwalk-buffer-source (buffer &optional root)
+  "Return the source reading the diff BUFFER already holds.
+Borrowed, not built: the buffer belongs to whoever opened it, so the source
+says it is not its own to narrow or kill.  The files are read back out of the
+sections rather than from git, which is the only reading a patch allows and
+keeps the two from disagreeing about what the diff holds.
+
+ROOT defaults to the repository BUFFER is of."
+  (let ((root (or root
+                  (with-current-buffer buffer (magit-toplevel))
+                  (error "No repository for %s" (buffer-name buffer)))))
+    (diffwalk-make-source
+     :label (diffwalk-buffer-label buffer)
+     :root root
+     :own nil
+     :entries (lambda () (diffwalk-diff-changes buffer))
+     :diff (lambda () buffer))))
 
 (provide 'diffwalk)
 ;;; diffwalk.el ends here
