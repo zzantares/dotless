@@ -31,6 +31,7 @@
 
 (declare-function magit-section-show "magit-section" (section))
 (declare-function magit-toplevel "magit-git" (&optional directory))
+(declare-function diffwalk-patch-buffer-source "diffwalk-patch" (buffer))
 (declare-function treemacs-node-at-point "treemacs-core-utils" ())
 (declare-function treemacs-icon-for-dir "treemacs-icons" (path state))
 (declare-function treemacs-icon-for-file "treemacs-icons" (path))
@@ -797,9 +798,15 @@ never killed, and the frame is left as it was found."
 (defun diffwalk-tree-source-at-point ()
   "Return the source for the buffer the point is in, or nil for none.
 A diff or a revision buffer keeps its files at its root; a status or a stash
-buffer under groups, which `diffwalk-buffer-source' reads either way."
-  (and (derived-mode-p 'magit-diff-mode 'magit-status-mode)
-       (diffwalk-buffer-source (current-buffer) (magit-toplevel))))
+buffer under groups, which `diffwalk-buffer-source' reads either way.  A
+`diff-mode' buffer holds no sections at all, so its text is washed into a
+magit buffer and the tree is drawn of that."
+  (cond
+   ((derived-mode-p 'magit-diff-mode 'magit-status-mode)
+    (diffwalk-buffer-source (current-buffer) (magit-toplevel)))
+   ((derived-mode-p 'diff-mode)
+    (require 'diffwalk-patch)
+    (diffwalk-patch-buffer-source (current-buffer)))))
 
 (defun diffwalk-tree--close-here ()
   "Close the tree of the buffer at point, else the frame's most recent one."

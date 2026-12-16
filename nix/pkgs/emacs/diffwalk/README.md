@@ -1,11 +1,40 @@
 # diffwalk
 
-The files a diff touches, as data: git's output parsed, a washed magit diff read
-back, and the paths folded into nodes carrying their subtree's line counts.
+A tree of the files a diff touches, beside the diff. `SPC g T` summons it for
+whatever diff is in front of you, and walking the tree scrolls the diff to that
+file, or to the subtree of the directory at point.
 
-No pane, no window, no review. This is the half of `nitpick-tree` that has none
-of those, extracted so a general diff navigator can be built on it without a
-second copy. `nitpick` requires it; the pane, the faces and the keys stay there.
+| Buffer | What the tree is of |
+| --- | --- |
+| `magit-diff-mode` | the range the buffer is of |
+| `magit-revision-mode` | the commit |
+| `magit-stash-mode` | the stash, grouped Staged / Unstaged / Untracked |
+| `magit-status-mode` | the worktree, grouped the way the buffer is |
+| `diff-mode` | the patch, washed into a magit buffer |
+
+One tree per diff buffer, as many as there are diff buffers. Each pair is an
+atom window, so two of them share a frame without either taking it.
+
+A buffer you opened yourself is borrowed: the tree scrolls and expands it, never
+kills it, never narrows it unless `N` asks, and leaves your layout alone. Which
+is why magit's own `s` and `u` still stage from a status buffer with a tree
+beside it.
+
+## Keys
+
+In the tree: `RET` hands the point to the diff, `o` opens the file, `d` shows the
+diff of the line at point, `f` stops the diff following the point, `N` narrows,
+`r` re-reads, `q` closes, `w` `>` `<` size the tree. `j` in the diff steps back
+to the tree the way `l` stepped into it.
+
+`SPC g T` in a buffer that holds no diff closes a tree instead of opening one.
+
+## The data layer
+
+Underneath is what `nitpick-tree` was extracted down to: git's output parsed, a
+washed magit diff read back, and the paths folded into nodes carrying their
+subtree's line counts. `nitpick` requires that half; its own pane, faces and
+keys stay in nitpick until diffwalk is stable enough to take them.
 
 ## The shape
 
@@ -97,10 +126,21 @@ merge base resolves it first - nitpick does, for its trailing `...`.
 `diffwalk-collapse-dirs` is the one option: a chain of single-child directories
 is one node, or is not.
 
+## Extending it
+
+`diffwalk-tree-label-function` is what draws a line, and
+`diffwalk-tree-buffer-name-function` what names a tree. `diffwalk-tree-mode-map`
+and `diffwalk-tree-mode-hook` are where a consumer puts its own keys, and there
+are open, refresh and close hooks. The indirection is not decoration: treemacs
+node types are global and declare one label, so a consumer adding to a line has
+nowhere else to say so.
+
 ## Tests
 
-`nix build .#diffwalk` runs the suite. It is hermetic: magit's section objects
-are plists read through a stubbed accessor, and git is a stub.
+`nix build .#diffwalk` runs the three suites. They are hermetic: treemacs and
+magit are absent, magit's section objects are plists read through a stubbed
+accessor, git is a stub, and drawing is stubbed - but the windows are real,
+because batch Emacs has a frame to split.
 
 ## Name
 

@@ -29,6 +29,7 @@
 (load! "parts/smerge")
 (load! "parts/so-long")
 (load! "parts/magit-hooks")
+(load! "parts/diffwalk")
 (load! "parts/gptel-magit")
 (load! "parts/ui-misc")
 (load! "parts/eww-org")
