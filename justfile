@@ -187,7 +187,7 @@ check-linux:
           emailAddresses = [ "test@example.com" ];
           name = "Test User";
           user = "test";
-          alacrittyColors = "yorumi-abyss";
+          alacrittyColors.dark = "yorumi-abyss";
           sshKeys = [];
           identityFile = ".ssh/id_ed25519";
           ohMyZshTheme = "robbyrussell";
@@ -200,6 +200,7 @@ check-linux:
           pkgs = import flake.inputs.nixpkgs {
             system = "x86_64-linux";
             config.allowUnfree = true;
+            config.android_sdk.accept_license = true;
             overlays = [ flake.overlays.default ];
           };
           extraSpecialArgs = { inherit inputs profile; };
@@ -232,7 +233,7 @@ check-darwin:
           emailAddresses = [ "test@example.com" ];
           name = "Test User";
           user = "test";
-          alacrittyColors = "yorumi-abyss";
+          alacrittyColors.dark = "yorumi-abyss";
           sshKeys = [];
           identityFile = ".ssh/id_ed25519";
           ohMyZshTheme = "robbyrussell";
