@@ -51,8 +51,10 @@ in
     extraOptions = "!include ${config.sops.templates.nix-access-tokens.path}";
   };
 
-  # Load the env secrets into the shell environment
-  programs.zsh.initContent = lib.mkBefore ''
+  # Load the env secrets into the shell environment. .zshenv, not .zshrc: gh and
+  # the agents also run from non-interactive shells, which read neither .zshrc
+  # nor .zprofile. The guard covers the login where sops has yet to render.
+  programs.zsh.envExtra = lib.mkBefore ''
     # source externally supplied env vars
     if [[ -f "${config.sops.templates.env.path}" ]]; then
       source "${config.sops.templates.env.path}"
