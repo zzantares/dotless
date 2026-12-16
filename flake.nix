@@ -180,6 +180,7 @@
                 boom
                 diffnav
                 doom-icon
+                glab-tui
                 opencode
                 fonts
                 wallpapers

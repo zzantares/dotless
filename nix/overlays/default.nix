@@ -159,6 +159,39 @@ in
 
   emacsPackages = final.emacsPackagesFor final.emacs;
 
+  # nixpkgs pins 0.9.1, which predates 0.9.5's keymap registry: there a
+  # `[keybindings.<table>]` entry ADDED a key instead of moving the action, so
+  # the Colemak remap in the home-manager module would leave h/j/k/l doubly
+  # bound, and an uppercase key set from config never matched at all. Drop
+  # this once nixpkgs catches up.
+  glab-tui = prev.glab-tui.overrideAttrs (old: rec {
+    version = "0.10.0";
+    src = final.fetchFromGitHub {
+      owner = "rcieri";
+      repo = "glab-tui";
+      tag = "v${version}";
+      hash = "sha256-9NwXVgQi2gNMac9qxcXg2bt1JXi83Xr6lHBUz5A5f7w=";
+    };
+    cargoDeps = final.rustPlatform.fetchCargoVendor {
+      inherit src;
+      hash = "sha256-r8L4i2ZHhaktPHVWE0VWWUNmzXJ2M7fOLwdAYJkKd5w=";
+    };
+    # 0.10.0's unit tests shell out to git (the local PR diff, the command
+    # logger, the repo-switch cache); nixpkgs' derivation has none on PATH, so
+    # seven of them fail with ENOENT. Send it upstream with the version bump.
+    nativeCheckInputs = (old.nativeCheckInputs or [ ]) ++ [ final.git ];
+
+    # The e2e harness copies tests/mocks/{gh,glab} onto PATH to answer the API
+    # calls, and both are `#!/bin/bash`, which the sandbox does not have: the
+    # exec fails as ENOENT and every test waiting for a fixture times out.
+    # patchShebangs skips a non-executable file, hence the chmod - the harness
+    # only chmods its own copies.
+    preCheck = (old.preCheck or "") + ''
+      chmod +x tests/mocks/gh tests/mocks/glab
+      patchShebangs tests/mocks
+    '';
+  });
+
   # herdr's copy mode, resize mode and overlay lists hard-code vim hjkl - only
   # the pane keybinds are configurable - so the Colemak directions have to be
   # patched in. Same guard and same --replace-fail discipline as diffnav below:
