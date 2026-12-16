@@ -73,7 +73,8 @@ runs the switch as it loads, so the daemon is corrected at login.
 
 Only the third needs configuration.
 
-- Reads the portal: Zed, WezTerm, GTK applications, Doom Emacs at startup.
+- Reads the portal: Zed, WezTerm, Ghostty, GTK applications, Doom Emacs at
+  startup.
 - Asks the terminal for its background color: bat, delta, lazygit, Codex's
   chrome. They follow for free outside tmux, because the Alacritty hook changed
   that answer. Inside tmux the answer is tmux's own, cached when the client

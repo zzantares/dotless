@@ -38,6 +38,7 @@ in
     ./../../../modules/home-manager/email
     ./../../../modules/home-manager/programs/alacritty
     ./../../../modules/home-manager/programs/wezterm
+    ./../../../modules/home-manager/programs/ghostty
     ./../../../modules/home-manager/programs/emacs
     ./../../../modules/home-manager/programs/zed
     ./../../../modules/home-manager/programs/doom

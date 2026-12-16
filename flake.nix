@@ -93,6 +93,7 @@
         herdr = ./nix/modules/home-manager/programs/herdr;
         bat = ./nix/modules/home-manager/programs/bat;
         alacritty = ./nix/modules/home-manager/programs/alacritty;
+        ghostty = ./nix/modules/home-manager/programs/ghostty;
         emacs = ./nix/modules/home-manager/programs/emacs;
         zed = ./nix/modules/home-manager/programs/zed;
         doom = ./nix/modules/home-manager/programs/doom;
