@@ -221,6 +221,10 @@ in
 
   config = lib.mkMerge [
     {
+      # Every hook writes a file, so give them all the floor they share rather
+      # than making each one declare it.
+      dotless.appearance.path = [ pkgs.coreutils ];
+
       # GNOME, KDE, Hyprland and sway all serve `org.freedesktop.appearance`
       # over the XDG settings portal, and darkman is a portal backend for a
       # session with no desktop of its own. gsettings is the last resort: dconf

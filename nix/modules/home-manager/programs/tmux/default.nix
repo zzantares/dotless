@@ -9,13 +9,25 @@
 let
   theme = import ./theme.nix;
 
-  themeConf =
-    mode:
-    pkgs.writeText "tmux-theme-${mode}.conf" (
-      theme.styles theme.palettes.${mode} "${tmux-agent-status}/bin/tmux-agent-status"
-    );
+  # Both palettes, as tmux's own theme colours. It keeps the pair and resolves
+  # `themeX` from whichever the `theme` option names, so the stylesheet below
+  # is written once and a switch is a single option away.
+  themeColours = lib.concatLines (
+    lib.concatLists (
+      lib.mapAttrsToList (
+        mode: palette:
+        lib.mapAttrsToList (slot: colour: ''set -g ${mode}-theme-${slot} "${colour}"'') palette
+      ) theme.palettes
+    )
+  );
 
-  activeTheme = "${config.xdg.configHome}/tmux/theme-active.conf";
+  # Detection needs DEC mode 2031, which alacritty does not answer, and tmux
+  # reads an unknown background as dark. The hook names the mode instead.
+  themeConf = ''
+    set -s theme dark
+    ${themeColours}
+    ${theme.styles "${tmux-agent-status}/bin/tmux-agent-status"}
+  '';
 
   # NOTE see: https://github.com/joshmedeski/t-smart-tmux-session-manager
   # TODO need to separate live sessions from directories when picking tmux sessions `C-b T` (separated with a line)
@@ -117,6 +129,7 @@ in
 
     extraConfig = lib.mkMerge [
       (lib.mkBefore (lib.readFile ./tmux.conf))
+      (lib.mkAfter themeConf)
       (lib.mkAfter ''
         # Second prefix: C-t, in ADDITION to C-b. Its effect is terminal-dependent
         # by design (and self-adapting — same config everywhere):
@@ -141,32 +154,16 @@ in
     ];
   };
 
-  xdg.configFile = {
-    "tmux/theme-dark.conf".source = themeConf "dark";
-    "tmux/theme-light.conf".source = themeConf "light";
-  };
+  dotless.appearance.path = [ pkgs.tmux ];
 
-  dotless.appearance.path = [
-    pkgs.tmux
-    pkgs.coreutils
-  ];
-
-  # `source-file -q` in tmux.conf means a missing file costs the whole theme
-  # in silence, leaving tmux's stock status bar.
-  dotless.appearance.fallbacks.tmux = {
-    source = themeConf "dark";
-    target = activeTheme;
-  };
-
-  # A running server keeps its options until told otherwise, so re-source the
-  # file in every server on this machine. `secureSocket` points TMUX_TMPDIR at
-  # XDG_RUNTIME_DIR on linux; a mac has neither and uses /tmp.
+  # A running server keeps its options until told otherwise, so set the mode in
+  # every server on this machine; tmux repaints each attached client itself.
+  # `secureSocket` points TMUX_TMPDIR at XDG_RUNTIME_DIR on linux; a mac has
+  # neither and uses /tmp.
   dotless.appearance.hooks.tmux = ''
-    install -m644 "${config.xdg.configHome}/tmux/theme-$mode.conf" ${lib.escapeShellArg activeTheme}
-
     for socket in "''${TMUX_TMPDIR:-''${XDG_RUNTIME_DIR:-/tmp}}"/tmux-"$(id -u)"/* /tmp/tmux-"$(id -u)"/*; do
       [ -S "$socket" ] || continue
-      tmux -S "$socket" source-file ${lib.escapeShellArg activeTheme} || true
+      tmux -S "$socket" set -s theme "$mode" || true
     done
   '';
 }

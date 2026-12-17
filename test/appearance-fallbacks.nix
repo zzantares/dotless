@@ -61,6 +61,7 @@ let
     "herdr"
     "nvim"
     "opencode"
+    "tmux"
   ];
 
   missing = lib.subtractLists (covered ++ stateless) hooked;
