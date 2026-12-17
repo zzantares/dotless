@@ -49,10 +49,13 @@ let
 
   # `timeout` bounds git-wt's fetch and comes from coreutils; it falls back to
   # gtimeout and then to no bound, so a darwin box without either still works.
+  # git-pr carries `git wt pull', which execs it. Acyclic: git-pr never calls
+  # back into git-wt.
   git-wt = mk "git-wt" [
     coreutils
     git
     git-main-branch
+    git-pr
     gnugrep
   ];
 

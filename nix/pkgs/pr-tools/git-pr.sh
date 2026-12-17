@@ -498,16 +498,7 @@ worktree_root="$(wt_worktree_root)"
 # branch that already leads with the ticket is left alone, so ENG-7/fix stays
 # ENG-7-fix and the pr-<n> fallback does not land on pr-<n>-pr-<n>.
 [[ -n "$prefix" ]] || prefix="$(ticket_for "${pr_slug:-$(remote_slug . "$remote")}" "$pr")"
-branch_slug="${branch//\//-}"
-# A branch that already leads with the ticket keeps its own tail, but the key is
-# respelled canonically: btnl-1538-limiter becomes BTNL-1538-limiter. The match
-# is case-insensitive for the same reason the candidate scan is.
-shopt -s nocasematch
-case "$branch_slug" in
-	"$prefix" | "$prefix"-*) slug="$prefix${branch_slug:${#prefix}}" ;;
-	*) slug="$prefix-$branch_slug" ;;
-esac
-shopt -u nocasematch
+slug="$(wt_slug "$branch" "$prefix")"
 dest="$worktree_root/$slug"
 
 # Reuse keys on the branch, not the directory: the PR's checkout counts as this
@@ -530,7 +521,7 @@ if [[ -n "$existing_wt" ]]; then
 		# workspace are created under `-t 1' below, so clearing them in a
 		# non-interactive run would destroy a session and leave nothing.
 		if [[ -t 1 ]]; then
-			mux_kill "$(basename "$worktree_root")/$old_slug" >/dev/null 2>&1 &&
+			mux_kill "$(wt_session "$old_slug")" >/dev/null 2>&1 &&
 				echo "git pr: killed the session named after $old_slug" >&2
 			wt_emacs_remove "$old_slug" "$existing_wt"
 		fi
@@ -574,7 +565,7 @@ fi
 
 # Name the session/editor workspace after <repo>/<slug>, matching the convention
 # used by the `task` script.
-session="$(basename "$worktree_root")/$slug"
+session="$(wt_session "$slug")"
 
 # Create the session (idempotently) and, on first creation, launch a Claude
 # PR-review prompt in it. Assumes a multiplexer is running (guarded by caller).

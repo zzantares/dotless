@@ -54,6 +54,51 @@ wt_resolve_base() {
 	fi
 }
 
+# ------------------------------------------------------------------- naming
+#
+# One definition of what a worktree, a session and a Doom workspace are called,
+# because three callers deriving it from different inputs is how they drift:
+# `git pr' filed BTNL-1538-feature-x while `git wt finish' rebuilt feature-x from
+# the branch and so never killed its session.
+
+# Directory name for <branch>, optionally filed under <prefix>: (<branch> [prefix]).
+# Nested names flatten to one component, since the result is one directory. A
+# branch that already leads with the prefix keeps its tail and has the prefix
+# respelled canonically, so btnl-1538-limiter under BTNL-1538 is
+# BTNL-1538-limiter rather than BTNL-1538-btnl-1538-limiter.
+wt_slug() {
+	local branch=$1 prefix=${2:-} slug="${1//\//-}" restore
+	[[ -n "$prefix" ]] || {
+		printf '%s\n' "$slug"
+		return 0
+	}
+	# Restored rather than unset: a library must not leave the caller's globbing
+	# in a state the caller did not choose.
+	restore="$(shopt -p nocasematch)"
+	shopt -s nocasematch
+	case "$slug" in
+		"$prefix" | "$prefix"-*) slug="$prefix${slug:${#prefix}}" ;;
+		*) slug="$prefix-$slug" ;;
+	esac
+	eval "$restore"
+	printf '%s\n' "$slug"
+}
+
+# Session and Doom workspace name for <slug>: <repo directory>/<slug>.
+wt_session() { printf '%s/%s\n' "$(basename "$(wt_worktree_root)")" "$1"; }
+
+# Slug of the worktree <branch> is checked out in, or empty. The directory on
+# disk outranks any name we would compute: a worktree made under an older scheme,
+# or by the other front end, must still be found by whoever retires it.
+wt_slug_existing() {
+	local wt
+	wt="$(wt_for_branch "$1")"
+	[[ -n "$wt" ]] || return 0
+	basename "$wt"
+}
+
+# ---------------------------------------------------------------- worktrees
+
 # Path of the worktree checked out on <branch>, or empty.
 # The awk reads to the end rather than exiting on the match: closing the pipe
 # early can SIGPIPE git, which `set -o pipefail' turns into a silent abort.

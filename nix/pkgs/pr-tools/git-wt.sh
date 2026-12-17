@@ -14,6 +14,9 @@
 #   git wt path [branch]      Print where a branch's worktree is, for commands
 #                             that take a directory: git -C "$(git wt path x)"
 #                             rebase master. Without a branch, pick with fzf.
+#   git wt pull <pr>          Check out someone else's pull request in one, by
+#                             number or URL. `git pr' under a name that fits
+#                             the family; every argument is passed through.
 #
 # This is the new-branch counterpart to `git pr` (which checks out an
 # existing PR). Shared worktree/mux/emacs primitives come from dotless. `start`
@@ -50,6 +53,10 @@ usage:
                             be handed to a command that takes a directory:
                             git -C "$(git wt path feat/foo)" rebase master.
                             Without a branch, pick one with fzf.
+  git wt pull <pr> [...]    check out a pull request by number or URL, with a
+                            review session and editor workspace. The same tool
+                            as `git pr', which keeps working; see `git pr -h'
+                            for its options.
 EOF
 }
 
@@ -136,7 +143,7 @@ cmd_start() {
 	[[ "$branch" == */* ]] &&
 		die "branch names must not contain '/' (worktree dirs spell the branch); try ${branch//\//-}"
 
-	local main base root dest session
+	local main base root slug dest session
 	main="$(git-main-branch 2>/dev/null || echo master)"
 	[[ "$branch" == "$main" ]] && die "refusing to start work on the main branch ($main)"
 
@@ -154,8 +161,9 @@ cmd_start() {
 		base="$(resolve_base "$main")"
 	fi
 	root="$(wt_worktree_root)"
-	dest="$root/$branch"
-	session="$(basename "$root")/$branch"
+	slug="$(wt_slug "$branch")"
+	dest="$root/$slug"
+	session="$(wt_session "$slug")"
 
 	dest="$(wt_add "$dest" "$branch" "$base")" || exit 1
 
@@ -184,7 +192,7 @@ cmd_start() {
 	fi
 
 	# Register-only, and only against an already-running daemon.
-	wt_emacs_add "$branch" "$dest" || echo "git wt: no Emacs daemon; skipped projectile setup" >&2
+	wt_emacs_add "$slug" "$dest" || echo "git wt: no Emacs daemon; skipped projectile setup" >&2
 
 	echo "$dest"
 }
@@ -217,10 +225,17 @@ cmd_finish() {
 	fi
 
 	root="$(wt_worktree_root)"
-	slug="${branch//\//-}"
 	dest="$(wt_for_branch "$branch")"
-	[[ -n "$dest" ]] || dest="$root/$slug"
-	session="$(basename "$root")/$slug"
+	# What is on disk outranks what we would compute: `git pr' files a worktree
+	# under <ticket>-<branch>, and rebuilding the name from the branch alone left
+	# its session and Doom workspace standing after the worktree was gone.
+	if [[ -n "$dest" ]]; then
+		slug="$(basename "$dest")"
+	else
+		slug="$(wt_slug "$branch")"
+		dest="$root/$slug"
+	fi
+	session="$(wt_session "$slug")"
 
 	# We cannot remove the worktree we are standing in - step out to the repo root.
 	case "$PWD/" in
@@ -285,6 +300,13 @@ case "$sub" in
 	path)
 		shift
 		cmd_path "$@"
+		;;
+	# Delegated, not reimplemented: checking out someone else's PR is 600 lines
+	# of forge - URL shapes, cloning, upstream recovery, tracker keys - and both
+	# front ends already share every name and primitive they have in common.
+	pull)
+		shift
+		exec git-pr "$@"
 		;;
 	-h | --help | help)
 		usage
