@@ -192,9 +192,10 @@ else
 	ticket="${task_id}-${slug}"
 fi
 
-# Same name git wt start will give the session, so we can tell a session it just
-# created from one left over from an earlier run on this ticket.
-session="$(basename "$(wt_worktree_root)")/$ticket"
+# The same name git wt start will give the session - from the same helper, so it
+# stays the same name - to tell a session it just created from one left over by
+# an earlier run on this ticket.
+session="$(wt_session "$ticket")"
 had_session=0
 [[ -n "$(mux_find "$session")" ]] && had_session=1
 
