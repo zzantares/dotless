@@ -10,6 +10,7 @@
   gh,
   git,
   gnugrep,
+  gnused,
   jq,
   nitpick-cli,
 }:
@@ -17,16 +18,17 @@
 # The worktree front ends for the shell library this repo ships under
 # ~/.local/lib/sh, which until now had no assembled tool to go with it:
 # `git wt` starts and finishes a branch of your own, `git pr` checks out
-# someone else's, and `pr-diff` / `pr-review` / `pr-nitpick` are what the
-# gh-dash and tea-dash keys in the devstation preset call to read one.
+# someone else's, `doit` is `git wt start` named after a tracker ticket, and
+# `pr-diff` / `pr-review` / `pr-nitpick` are what the gh-dash and tea-dash keys
+# in the devstation preset call to read one.
 #
 # `pr-review` needs octo.nvim for GitHub and diffview.nvim elsewhere; dotless
 # ships both in config/nvim. Without them, `R` opens nvim and the command it
 # was told to run is undefined.
 #
-# zoxide and claude stay out of runtimeInputs: git-pr only uses them when they
-# are already on the caller's PATH, and pinning either would pull a second copy
-# into every consumer's closure.
+# zoxide, claude and acli stay out of runtimeInputs: the tools only use them
+# when they are already on the caller's PATH, and pinning them would pull a
+# second copy into every consumer's closure (acli is unfree besides).
 
 let
   shLib = ./../../modules/home-manager/programs/zsh/lib;
@@ -67,6 +69,18 @@ let
     gnugrep
     jq
   ];
+  # `git wt` resolves through PATH, so doit carries it rather than relying on
+  # both being installed in the same profile. GNU sed is for slugify's `\+`,
+  # which darwin's own sed does not have.
+  doit = mk "doit" [
+    coreutils
+    git
+    git-main-branch
+    git-wt
+    gnugrep
+    gnused
+    jq
+  ];
 in
 symlinkJoin {
   name = "pr-tools";
@@ -75,6 +89,7 @@ symlinkJoin {
     git-main-branch
     git-pr
     git-wt
+    doit
     (mk "pr-diff" [
       coreutils
       diffnav
@@ -102,11 +117,16 @@ symlinkJoin {
   # The individual front ends, so a consumer that shells out to one of them can
   # pin it without pulling the others' runtime inputs into its closure.
   passthru = {
-    inherit git-main-branch git-pr git-wt;
+    inherit
+      doit
+      git-main-branch
+      git-pr
+      git-wt
+      ;
   };
 
   meta = {
-    description = "Start, check out, read and review branches and pull requests in sibling worktrees";
+    description = "Start, check out, read and review branches, tickets and pull requests in sibling worktrees";
     platforms = lib.platforms.unix;
   };
 }
