@@ -23,7 +23,6 @@
 #
 # Environment, still TASK_ for the muscle memory of the two scripts this
 # replaces (and because DOIT_ is pydoit's):
-#   TASK_WORKSPACE  repo to use when not run inside one; its master worktree
 #   TASK_EDITOR     emacs (default) | nvim | zed
 #   TASK_TRACKER    jira (default) | linear
 #   JIRA_BASE_URL   Jira site, overriding the one acli is logged into
@@ -185,16 +184,12 @@ existing_branch() {
 	printf '%s\n' "${matches[0]}"
 }
 
-# git wt runs where we stand. Outside a repo, fall back to the master worktree of
-# $TASK_WORKSPACE - every other worktree there is its sibling.
-repo="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-if [[ -z "$repo" ]]; then
-	[[ -n "${TASK_WORKSPACE:-}" ]] ||
-		die "not inside a git repository, and TASK_WORKSPACE is unset"
-	repo="$TASK_WORKSPACE/master"
-	[[ -d "$repo" ]] || die "$repo does not exist"
-fi
-cd "$repo" || die "could not enter $repo"
+# The repo we stand in is where all of it comes from: the worktree root, the main
+# branch, the branches this ticket already claimed. Outside one there is nothing
+# to infer, and guessing would put a worktree, a branch, a session and a Doom
+# workspace in a repo the caller was not looking at.
+git rev-parse --git-dir >/dev/null 2>&1 ||
+	die "run me inside the repository you want the worktree in"
 
 ticket="$(existing_branch)"
 if [[ -n "$ticket" ]]; then
