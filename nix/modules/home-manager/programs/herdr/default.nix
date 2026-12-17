@@ -133,7 +133,7 @@ in
         ];
 
         # tmux binds resize to prefix+HKJL directly. prefix+r still opens
-        # herdr's resize mode, but that mode's own hjkl are vim-fixed.
+        # herdr's resize mode, Colemak there too since the overlay patches it.
         resize_pane_up = "prefix+shift+h";
         resize_pane_left = "prefix+shift+j";
         resize_pane_down = "prefix+shift+k";

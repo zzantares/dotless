@@ -159,6 +159,60 @@ in
 
   emacsPackages = final.emacsPackagesFor final.emacs;
 
+  # herdr's copy mode, resize mode and overlay lists hard-code vim hjkl - only
+  # the pane keybinds are configurable - so the Colemak directions have to be
+  # patched in. Same guard and same --replace-fail discipline as diffnav below:
+  # a bump that reworks these lines fails the build instead of silently
+  # restoring vim. Arrow keys keep their true directions throughout.
+  herdr = prev.herdr.overrideAttrs (old: {
+    postPatch =
+      (old.postPatch or "")
+      + final.lib.optionalString (!(final.lib.hasInfix "dotless herdr keys" (old.postPatch or ""))) ''
+        # dotless herdr keys
+
+        # Copy mode. move_copy_cursor(row, col): h becomes up, j left, k down.
+        substituteInPlace src/client/shell/copy_mode.rs \
+          --replace-fail "'h' => self.move_copy_cursor(0, -1, outcome)," \
+            "'h' => self.move_copy_cursor(-1, 0, outcome)," \
+          --replace-fail "'j' => self.move_copy_cursor(1, 0, outcome)," \
+            "'j' => self.move_copy_cursor(0, -1, outcome)," \
+          --replace-fail "'k' => self.move_copy_cursor(-1, 0, outcome)," \
+            "'k' => self.move_copy_cursor(1, 0, outcome),"
+
+        # Resize mode, reached with prefix+r.
+        substituteInPlace src/client/shell/input.rs \
+          --replace-fail "KeyCode::Char('h') | KeyCode::Left => Some(crate::input::KeybindAction::ResizePaneLeft)," \
+            "KeyCode::Char('j') | KeyCode::Left => Some(crate::input::KeybindAction::ResizePaneLeft)," \
+          --replace-fail "KeyCode::Char('j') | KeyCode::Down => Some(crate::input::KeybindAction::ResizePaneDown)," \
+            "KeyCode::Char('k') | KeyCode::Down => Some(crate::input::KeybindAction::ResizePaneDown)," \
+          --replace-fail "KeyCode::Char('k') | KeyCode::Up => Some(crate::input::KeybindAction::ResizePaneUp)," \
+            "KeyCode::Char('h') | KeyCode::Up => Some(crate::input::KeybindAction::ResizePaneUp),"
+
+        # Every overlay list - the workspace navigator, help, announcements.
+        # The file carries no 'h', so k -> h first leaves j -> k unambiguous.
+        substituteInPlace src/client/shell/overlay_input.rs \
+          --replace-fail "KeyCode::Char('k')" "KeyCode::Char('h')" \
+          --replace-fail "KeyCode::Char('j')" "KeyCode::Char('k')"
+
+        # Settings overlay: l/h walk sections, k/j walk rows. This one does
+        # carry an 'h', hence the placeholder.
+        substituteInPlace src/client/shell/settings.rs \
+          --replace-fail "KeyCode::Char('h')" "KeyCode::Char('@')" \
+          --replace-fail "KeyCode::Char('k')" "KeyCode::Char('h')" \
+          --replace-fail "KeyCode::Char('j')" "KeyCode::Char('k')" \
+          --replace-fail "KeyCode::Char('@')" "KeyCode::Char('j')"
+
+        # The hints the UI prints, so they stop naming keys that moved.
+        substituteInPlace src/client/shell/render.rs \
+          --replace-fail '("j/k".to_owned(), key),' '("h/k".to_owned(), key),' \
+          --replace-fail '("h/j/k/l w/b/e { }".to_owned(), key),' '("h/k/j/l w/b/e { }".to_owned(), key),'
+
+        substituteInPlace src/client/shell/overlays.rs \
+          --replace-fail '↑↓/j/k rows' '↑↓/h/k rows' \
+          --replace-fail 'scroll j/k/↑↓/pgup/pgdn' 'scroll h/k/↑↓/pgup/pgdn'
+      '';
+  });
+
   # diffnav has no keybinding config hook (pkg/ui/keys.go is hardcoded), so the
   # only way to rebind it is to rewrite the source at build time.
   diffnav = prev.diffnav.overrideAttrs (old: {
