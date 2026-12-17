@@ -26,7 +26,7 @@
 #   TASK_WORKSPACE  repo to use when not run inside one; its master worktree
 #   TASK_EDITOR     emacs (default) | nvim | zed
 #   TASK_TRACKER    jira (default) | linear
-#   JIRA_BASE_URL   Jira site, to hand Claude a browse URL for the ticket
+#   JIRA_BASE_URL   Jira site, overriding the one acli is logged into
 
 # The worktree/mux/emacs library, in the store. DOTLESS_SH_LIB is exported by
 # the wrapper, not the copy the zsh module installs under ~/.local/lib/sh, so
@@ -48,6 +48,9 @@ usage: doit [-b <ref>] [--jira|--linear] [<KEY-123>] [description words...]
                         summary when omitted, prompted for when that fails.
   -b, --base <ref>      branch off <ref> rather than the main branch.
   --jira | --linear     which tracker to brief Claude about ($TASK_TRACKER).
+
+  The Jira browse URL comes from the site acli is logged into, unless
+  $JIRA_BASE_URL overrides it.
 EOF
 }
 
@@ -156,6 +159,21 @@ fetch_summary() {
 	esac
 }
 
+# The Jira site to build a browse URL from: $JIRA_BASE_URL, else whichever site
+# acli is logged into, else nothing. `auth status` has no --json, so this reads
+# its "Site: <host>" line with any colour codes stripped.
+jira_site() {
+	[[ -n "${JIRA_BASE_URL:-}" ]] && {
+		printf '%s\n' "$JIRA_BASE_URL"
+		return 0
+	}
+	command -v acli >/dev/null 2>&1 || return 0
+	acli jira auth status 2>/dev/null |
+		sed -e 's/\x1b\[[0-9;]*m//g' -e 's/\r$//' |
+		sed -n 's/^[[:space:]]*Site:[[:space:]]*//p' |
+		sed -n 1p || true
+}
+
 # Branches already claimed by this ticket. The trailing hyphen in the pattern
 # matters: BTNL-1 must not match BTNL-15-foo.
 existing_branch() {
@@ -221,11 +239,19 @@ if [[ "$had_session" -eq 1 ]]; then
 elif [[ -n "$(mux_find "$session")" ]]; then
 	if [[ "$tracker" == linear ]]; then
 		ticket_ref="Linear ticket ${task_id} (${slug})"
-	elif [[ -n "${JIRA_BASE_URL:-}" ]]; then
-		# The browse URL gives the Atlassian MCP an unambiguous handle.
-		ticket_ref="Jira ticket ${task_id} (${slug}) at ${JIRA_BASE_URL%/}/browse/${task_id}"
 	else
-		ticket_ref="Jira ticket ${task_id} (${slug})"
+		# acli reports a bare host and the override may carry a scheme: strip
+		# both ends down to the host, then put https:// back on.
+		site="$(jira_site)"
+		site="${site%/}"
+		site="${site#http://}"
+		site="${site#https://}"
+		if [[ -n "$site" ]]; then
+			# The browse URL gives the Atlassian MCP an unambiguous handle.
+			ticket_ref="Jira ticket ${task_id} (${slug}) at https://${site}/browse/${task_id}"
+		else
+			ticket_ref="Jira ticket ${task_id} (${slug})"
+		fi
 	fi
 
 	prompt="Look up ${ticket_ref} and understand the requirements."
