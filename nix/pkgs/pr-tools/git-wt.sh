@@ -6,6 +6,7 @@
 #   git wt start <branch>     Create a sibling worktree + branch off the main
 #                             branch, a background session, and (if a Doom
 #                             daemon is up) a projectile project. Prints the path.
+#                             -b <ref> branches off <ref> instead of main.
 #   git wt finish [branch]    Tear all of that back down once the branch has
 #                             merged: remove the worktree, delete the branch,
 #                             kill the session, drop the projectile project.
@@ -39,6 +40,8 @@ usage:
                             project. Prints the worktree path on stdout.
                             The name must not contain '/': the worktree
                             directory is named after the branch.
+      -b, --base <ref>      branch off <ref> rather than main, for work that
+                            stacks on another branch.
   git wt finish [branch]    remove the worktree, delete the branch, kill the
                             session and drop the projectile project. Refuses
                             unless the branch has merged into main; -f overrides.
@@ -106,7 +109,21 @@ resolve_base() {
 }
 
 cmd_start() {
-	local branch="${1:-}"
+	local branch="" base_override=""
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-b | --base)
+				[[ -n "${2:-}" ]] || die "start: -b needs a ref"
+				base_override="$2"
+				shift 2
+				;;
+			-*) die "start: unknown option '$1'" ;;
+			*)
+				branch="$1"
+				shift
+				;;
+		esac
+	done
 	[[ -n "$branch" ]] || {
 		usage
 		exit 1
@@ -123,7 +140,19 @@ cmd_start() {
 	main="$(git-main-branch 2>/dev/null || echo master)"
 	[[ "$branch" == "$main" ]] && die "refusing to start work on the main branch ($main)"
 
-	base="$(resolve_base "$main")"
+	if [[ -n "$base_override" ]]; then
+		# Fetch first when the override names a remote, so stacked work starts
+		# from the pushed tip rather than a local copy of it.
+		if [[ "$base_override" == */* ]] &&
+			git config --get "remote.${base_override%%/*}.url" >/dev/null 2>&1; then
+			fetch_remote "${base_override%%/*}" || true
+		fi
+		git rev-parse --verify --quiet "$base_override^{commit}" >/dev/null ||
+			die "start: base '$base_override' is not a ref in this repository"
+		base="$base_override"
+	else
+		base="$(resolve_base "$main")"
+	fi
 	root="$(wt_worktree_root)"
 	dest="$root/$branch"
 	session="$(basename "$root")/$branch"
