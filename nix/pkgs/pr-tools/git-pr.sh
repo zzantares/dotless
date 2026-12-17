@@ -346,6 +346,11 @@ linear_ticket() {
 # Jira issue key for <owner/repo>#<pr>, or empty. The lookup is acli's (see
 # tracker.sh), which already holds the credentials, so this needs no token, no
 # email and no site of its own.
+#
+# Branch first, then title: the branch is ours and names the ticket, the title is
+# prose where RSA-4096 and sha-256 look exactly like keys. Case-insensitive,
+# because branch names rarely shout - which lets more decoys in, hence the cap of
+# five lookups and the dedupe on the uppercased key.
 jira_ticket() {
 	local repo="$1" pr="$2" candidate key
 	have jq acli gh || return 0
@@ -356,7 +361,8 @@ jira_ticket() {
 			printf '%s\n' "$key"
 			return 0
 		fi
-	done < <(gh pr view "$pr" -R "$repo" --json title,headRefName -q '.headRefName + " " + .title' 2>/dev/null | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | awk '!seen[$0]++ && ++n <= 3')
+	done < <(gh pr view "$pr" -R "$repo" --json title,headRefName -q '.headRefName + " " + .title' 2>/dev/null |
+		grep -oiE '[a-z][a-z0-9]+-[0-9]+' | awk '!seen[toupper($0)]++ && ++n <= 5')
 }
 
 # What to file <host/owner/repo>#<pr> under: its tracker key, else pr-<number>.
@@ -493,17 +499,46 @@ worktree_root="$(wt_worktree_root)"
 # ENG-7-fix and the pr-<n> fallback does not land on pr-<n>-pr-<n>.
 [[ -n "$prefix" ]] || prefix="$(ticket_for "${pr_slug:-$(remote_slug . "$remote")}" "$pr")"
 branch_slug="${branch//\//-}"
+# A branch that already leads with the ticket keeps its own tail, but the key is
+# respelled canonically: btnl-1538-limiter becomes BTNL-1538-limiter. The match
+# is case-insensitive for the same reason the candidate scan is.
+shopt -s nocasematch
 case "$branch_slug" in
-	"$prefix" | "$prefix"-*) slug="$branch_slug" ;;
+	"$prefix" | "$prefix"-*) slug="$prefix${branch_slug:${#prefix}}" ;;
 	*) slug="$prefix-$branch_slug" ;;
 esac
+shopt -u nocasematch
 dest="$worktree_root/$slug"
 
+# Reuse keys on the branch, not the directory: the PR's checkout counts as this
+# PR's wherever it sits. When it sits under a name we no longer use - an older
+# prefix, or a run that could not reach the tracker - move it to the canonical
+# one and take its stale session and Doom workspace with it, so one worktree
+# keeps one of each. Reusing in place is the fallback, never the plan.
 existing_wt="$(wt_for_branch "$branch")"
 if [[ -n "$existing_wt" ]]; then
-	# The PR's branch is already checked out — reuse that worktree wherever it is.
-	dest="$existing_wt"
-	echo "git pr: PR #$pr is already checked out at $dest — reusing" >&2
+	old_slug="$(basename "$existing_wt")"
+	if [[ "$existing_wt" == "$dest" ]]; then
+		echo "git pr: PR #$pr is already checked out at $dest — reusing" >&2
+	elif [[ -e "$dest" ]]; then
+		echo "git pr: PR #$pr is at $existing_wt and $dest is occupied — reusing in place" >&2
+		dest="$existing_wt"
+		slug="$old_slug"
+	elif git worktree move "$existing_wt" "$dest" >&2; then
+		echo "git pr: moved $existing_wt to $dest" >&2
+		# Only when this run will put replacements in place: the session and the
+		# workspace are created under `-t 1' below, so clearing them in a
+		# non-interactive run would destroy a session and leave nothing.
+		if [[ -t 1 ]]; then
+			mux_kill "$(basename "$worktree_root")/$old_slug" >/dev/null 2>&1 &&
+				echo "git pr: killed the session named after $old_slug" >&2
+			wt_emacs_remove "$old_slug" "$existing_wt"
+		fi
+	else
+		echo "git pr: could not move $existing_wt — reusing it in place" >&2
+		dest="$existing_wt"
+		slug="$old_slug"
+	fi
 elif git worktree list --porcelain | grep -qxF "worktree $dest"; then
 	# The destination is already a worktree (e.g. an earlier run) — reuse it.
 	echo "git pr: reusing existing worktree at $dest" >&2

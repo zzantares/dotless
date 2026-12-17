@@ -61,6 +61,8 @@ jira_key() {
 	_jira_ready || return 0
 	found="$(acli jira workitem view "$key" --json --fields summary 2>/dev/null |
 		jq -r '.key // .fields.key // empty' 2>/dev/null || true)"
-	[[ "${found^^}" == "${key^^}" ]] && printf '%s\n' "$found"
+	# Uppercased here rather than trusted from acli: every name built from a key
+	# (worktree, session, Doom workspace) must spell it one way.
+	[[ "${found^^}" == "${key^^}" ]] && printf '%s\n' "${found^^}"
 	return 0
 }
