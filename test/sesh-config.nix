@@ -48,7 +48,15 @@ assert lib.assertMsg (home.config.programs.sesh.settings.strict_mode
 pkgs.runCommand "sesh-config-check" { nativeBuildInputs = [ pkgs.sesh ]; } ''
   # Reads the config and nothing else: no tmux server and no zoxide database
   # in the sandbox, and `-c` asks only for the sessions the file declares.
+  # `multiplexer` doubles as a strict_mode canary: 2.34.0 rejects that key.
   sesh -C ${seshToml} list -c
+
+  # The overlay carries sesh ahead of nixpkgs for one reason. A bump that lost
+  # herdr would still parse the config above, so assert the binary itself.
+  if ! grep -qa herdr ${lib.getExe pkgs.sesh}; then
+    echo "sesh-config: this sesh does not speak herdr - check the overlay pin" >&2
+    exit 1
+  fi
 
   binding() {
     grep -E "^bind-key +$1 " ${tmuxConf} || true

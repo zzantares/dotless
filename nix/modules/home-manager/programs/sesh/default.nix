@@ -43,6 +43,7 @@ let
       pkgs.gh
       pkgs.fd
       pkgs.tmux
+      pkgs.herdr
     ];
     text = ''
       # ^t is tmux's prefix2, so a popup never sees it: the tmux filter lives on
@@ -52,14 +53,14 @@ let
         sesh list --icons |
           fzf --ansi --no-sort --reverse \
             --border-label=' sesh ' --prompt='⚡  ' \
-            --header='^a all  ^s tmux  ^g configs  ^x zoxide  ^f find  ^d kill' \
+            --header='^a all  ^s running  ^g configs  ^x zoxide  ^f find  ^d kill' \
             --bind='ctrl-h:up,ctrl-k:down' \
             --bind='ctrl-a:change-prompt(⚡  )+reload(sesh list --icons)' \
             --bind='ctrl-s:change-prompt(🪟  )+reload(sesh list --icons -t)' \
             --bind='ctrl-g:change-prompt(⚙  )+reload(sesh list --icons -c)' \
             --bind='ctrl-x:change-prompt(📁  )+reload(sesh list --icons -z)' \
             --bind='ctrl-f:change-prompt(🔎  )+reload(fd -H -d 2 -t d -E .Trash . ~)' \
-            --bind='ctrl-d:execute(tmux kill-session -t {2..})+change-prompt(⚡  )+reload(sesh list --icons)' \
+            --bind='ctrl-d:execute(sesh kill {2..})+change-prompt(⚡  )+reload(sesh list --icons)' \
             --preview-window='right:55%' \
             --preview='sesh preview {}' || true
       )
@@ -94,6 +95,10 @@ in
     settings = {
       # Catches a typo in this file rather than ignoring the key.
       strict_mode = lib.mkDefault true;
+
+      # Drives herdr from inside a herdr pane and tmux everywhere else, off the
+      # env vars each sets. Needs the overlay's sesh: 2.34.0 knows only tmux.
+      multiplexer = lib.mkDefault "auto";
 
       default_session = lib.mkDefault {
         preview_command = "${lib.getExe sesh-preview} {}";

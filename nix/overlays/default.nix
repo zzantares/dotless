@@ -108,6 +108,20 @@ in
     ]
   );
 
+  # nixpkgs pins 2.34.0, which only speaks tmux. Herdr landed upstream behind a
+  # multiplexer interface (PR #550, 2026-12-02), so sesh can drive the herdr
+  # this flake already ships. Drop the override once nixpkgs passes 2.38.0.
+  sesh = prev.sesh.overrideAttrs (_: {
+    version = "2.38.0";
+    src = final.fetchFromGitHub {
+      owner = "joshmedeski";
+      repo = "sesh";
+      tag = "v2.38.0";
+      hash = "sha256-mcZzY8fTAAZvb7v3Z6Qj5gmK5KLWLZfykTp1tM/KEMg=";
+    };
+    vendorHash = "sha256-l7q2N97OYcb8ycUzyt2R40Tg6DXE1SQwjydUOlOgRZo=";
+  });
+
   claude-code = final.callPackage ./../pkgs/claude-code { };
 
   boom = final.callPackage ./../pkgs/boom { doomRev = inputs.doomemacs.rev; };
