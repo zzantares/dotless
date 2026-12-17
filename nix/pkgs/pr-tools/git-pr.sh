@@ -41,10 +41,11 @@
 #                    sops-nix secret is read when neither is set. Linear's
 #                    GitHub integration files the PR as an attachment on the
 #                    issue, so the PR URL maps straight to PROJ-123.
-#   JIRA_BASE_URL    with JIRA_EMAIL and JIRA_API_TOKEN. Jira publishes no
-#                    "which issue owns this PR" endpoint - that link lives in
-#                    its dev-status store - so a key is read off the PR title
-#                    or branch and confirmed to exist.
+#   acli             logged in (`acli jira auth login`), which is credentials
+#                    and site both. Jira publishes no "which issue owns this
+#                    PR" endpoint - that link lives in its dev-status store -
+#                    so a key is read off the PR title or branch and confirmed
+#                    to exist.
 #
 # The upstream branch name is recovered without any API/token by matching the PR
 # head commit against the remote's branches. That works for open, same-repo PRs
@@ -342,19 +343,18 @@ linear_ticket() {
 		head -n 1
 }
 
-# Jira issue key for <owner/repo>#<pr>, or empty.
+# Jira issue key for <owner/repo>#<pr>, or empty. The lookup is acli's (see
+# tracker.sh), which already holds the credentials, so this needs no token, no
+# email and no site of its own.
 jira_ticket() {
 	local repo="$1" pr="$2" candidate
-	have jq curl gh || return 0
-	[[ -n "${JIRA_BASE_URL:-}" && -n "${JIRA_EMAIL:-}" && -n "${JIRA_API_TOKEN:-}" ]] || return 0
+	have jq acli gh || return 0
 
 	candidate="$(gh pr view "$pr" -R "$repo" --json title,headRefName -q '.title + " " + .headRefName' 2>/dev/null |
 		grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | awk 'NR == 1')"
 	[[ -n "$candidate" ]] || return 0
 
-	curl -sS --max-time 10 -u "$JIRA_EMAIL:$JIRA_API_TOKEN" \
-		"${JIRA_BASE_URL%/}/rest/api/3/issue/$candidate?fields=key" 2>/dev/null |
-		jq -r '.key // empty'
+	jira_key "$candidate"
 }
 
 # What to file <host/owner/repo>#<pr> under: its tracker key, else pr-<number>.
