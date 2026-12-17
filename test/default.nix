@@ -16,6 +16,7 @@
   boom-pin = import ./boom-pin.nix { inherit inputs self pkgs; };
   doom-terminal = import ./doom-terminal.nix { inherit inputs self pkgs; };
   ghostty-keybinds = import ./ghostty-keybinds.nix { inherit inputs self pkgs; };
+  sesh-config = import ./sesh-config.nix { inherit inputs self pkgs; };
   smoke-home = import ./smoke-home.nix { inherit inputs self pkgs; };
   smoke-nixos = import ./smoke-nixos.nix { inherit inputs self system; };
   zed-compose = import ./zed-compose.nix { inherit inputs self pkgs; };

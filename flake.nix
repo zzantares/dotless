@@ -91,6 +91,7 @@
         zsh-bare = ./nix/modules/home-manager/programs/zsh-bare;
         tmux = ./nix/modules/home-manager/programs/tmux;
         herdr = ./nix/modules/home-manager/programs/herdr;
+        sesh = ./nix/modules/home-manager/programs/sesh;
         bat = ./nix/modules/home-manager/programs/bat;
         alacritty = ./nix/modules/home-manager/programs/alacritty;
         ghostty = ./nix/modules/home-manager/programs/ghostty;
