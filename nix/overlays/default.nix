@@ -357,6 +357,112 @@ in
           --replace-fail 'fmt.Sprintf("--line-numbers-plus-style='"'"'\"%s\" \"%s\"'"'"'", plusLine, green),' 'fmt.Sprintf("--line-numbers-plus-style='"'"'\"%s\"'"'"'", plusLine),' \
           --replace-fail 'fmt.Sprintf("--line-numbers-minus-style=\"%s\" \"%s\"", minusLine, red),' 'fmt.Sprintf("--line-numbers-minus-style=\"%s\"", minusLine),' \
           --replace-fail 'fmt.Sprintf("--line-numbers-minus-style='"'"'\"%s\" \"%s\"", minusLine, red),' 'fmt.Sprintf("--line-numbers-minus-style='"'"'\"%s\"", minusLine),'
+
+        # Upstream derives every shade as though the tint were dark, so a light
+        # tint comes out inverted: near-black diff fills and near-white text on
+        # a near-white canvas. bubbletint says which a tint is; these four read
+        # it and pick the right end of the ramp.
+        cat >pkg/ui/common/polarity.go <<'POLARITY'
+        package common
+
+        import (
+        	"image/color"
+
+        	"charm.land/lipgloss/v2"
+        )
+
+        // mix walks amount of the way from c to dst, so a blend keeps the hue it
+        // started with. lipgloss.Lighten only adds white, which takes a
+        // saturated accent to flat white well before amount reaches 0.8.
+        func mix(c, dst color.Color, amount float64) color.Color {
+        	cr, cg, cb, _ := c.RGBA()
+        	dr, dg, db, _ := dst.RGBA()
+        	at := func(from, to uint32) uint8 {
+        		f := float64(from >> 8)
+        		return uint8(f + (float64(to>>8)-f)*amount)
+        	}
+        	return color.RGBA{R: at(cr, dr), G: at(cg, dg), B: at(cb, db), A: 0xff}
+        }
+
+        // TowardBg shades a colour into the background: a diff fill, a dim line
+        // number. AwayFromBg is the other direction, for text that has to carry
+        // over it. The dark side keeps upstream's own calls, untouched.
+        func TowardBg(c color.Color, amount float64) color.Color {
+        	t := Themes.Current()
+        	if t.Dark {
+        		return lipgloss.Darken(c, amount)
+        	}
+        	return mix(c, t.Bg, amount)
+        }
+
+        func AwayFromBg(c color.Color, amount float64) color.Color {
+        	t := Themes.Current()
+        	if t.Dark {
+        		return lipgloss.Lighten(c, amount)
+        	}
+        	return mix(c, t.Fg, amount)
+        }
+
+        // White and BrightWhite are a dark tint's text; a light tint keeps its
+        // canvas there and its text in Fg. Panel is the same story for the
+        // chrome BrightBlack backs.
+        func Text() color.Color {
+        	t := Themes.Current()
+        	if t.Dark {
+        		return t.White
+        	}
+        	return t.Fg
+        }
+
+        func BrightText() color.Color {
+        	t := Themes.Current()
+        	if t.Dark {
+        		return t.BrightWhite
+        	}
+        	return t.Fg
+        }
+
+        func Panel() color.Color {
+        	t := Themes.Current()
+        	if t.Dark {
+        		return t.BrightBlack
+        	}
+        	return t.SelectionBg
+        }
+        POLARITY
+
+        # Every lipgloss call in styles.go is now a polarity one, and Go will
+        # not compile an unused import.
+        substituteInPlace pkg/ui/common/styles.go \
+          --replace-fail '"charm.land/lipgloss/v2"' "" \
+          --replace-fail 'selectionFg := lipgloss.Darken(t.Blue, 0.3)' 'selectionFg := AwayFromBg(t.Blue, 0.3)' \
+          --replace-fail 'selectionBg := lipgloss.Darken(t.Blue, 0.6)' 'selectionBg := TowardBg(t.Blue, 0.6)' \
+          --replace-fail 'DarkerSelectionBg: lipgloss.Darken(selectionBg, 0.3),' 'DarkerSelectionBg: TowardBg(selectionBg, 0.3),' \
+          --replace-fail 'return lipgloss.Darken(t.Blue, 0.8)' 'return TowardBg(t.Blue, 0.8)'
+
+        substituteInPlace pkg/ui/panes/diffviewer/diffviewer.go \
+          --replace-fail 'Foreground(styles.Tint.White)' 'Foreground(common.Text())' \
+          --replace-fail 'Foreground(styles.Tint.BrightWhite)' 'Foreground(common.BrightText())' \
+          --replace-fail 'BorderForeground(styles.Tint.BrightBlack).' 'BorderForeground(common.Panel()).' \
+          --replace-fail 'Background(styles.Tint.BrightBlack).' 'Background(common.Panel()).' \
+          --replace-fail 'Background(lipgloss.Darken(styles.Tint.Yellow, 0.2)).' 'Background(common.TowardBg(styles.Tint.Yellow, 0.2)).' \
+          --replace-fail 'Foreground(lipgloss.Lighten(styles.Tint.Yellow, 0.5))' 'Foreground(common.AwayFromBg(styles.Tint.Yellow, 0.5))' \
+          --replace-fail 'Background(lipgloss.Lighten(styles.Colors.SelectionBg, 0.1)).' 'Background(common.AwayFromBg(styles.Colors.SelectionBg, 0.1)).' \
+          --replace-fail 'Foreground(lipgloss.Lighten(styles.Tint.BrightWhite, 0.5))' 'Foreground(common.AwayFromBg(styles.Tint.BrightWhite, 0.5))' \
+          --replace-fail 'white := common.LipglossColorToHex(theme.White)' 'white := common.LipglossColorToHex(common.Text())' \
+          --replace-fail 'lipgloss.Darken(theme.Green, 0.8)' 'common.TowardBg(theme.Green, 0.8)' \
+          --replace-fail 'lipgloss.Darken(theme.BrightGreen, 0.5),' 'common.TowardBg(theme.BrightGreen, 0.5),' \
+          --replace-fail 'lipgloss.Darken(theme.Red, 0.8)' 'common.TowardBg(theme.Red, 0.8)' \
+          --replace-fail 'lipgloss.Darken(theme.BrightRed, 0.5)' 'common.TowardBg(theme.BrightRed, 0.5)'
+
+        substituteInPlace pkg/ui/tui.go \
+          --replace-fail 'lipgloss.Lighten(m.styles.Tint.BrightWhite, 0.2)' 'common.AwayFromBg(m.styles.Tint.BrightWhite, 0.2)' \
+          --replace-fail 'Foreground(m.styles.Tint.White)' 'Foreground(common.Text())' \
+          --replace-fail 'base.Background(m.styles.Tint.BrightBlack).' 'base.Background(common.Panel()).'
+
+        substituteInPlace pkg/ui/theme_picker/theme_item.go \
+          --replace-fail 'Foreground(ti.t.Tint.BrightWhite).' 'Foreground(common.BrightText()).' \
+          --replace-fail 'Foreground(ti.t.Tint.White),' 'Foreground(common.Text()),'
       '';
   });
 
