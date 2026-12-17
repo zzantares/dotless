@@ -69,7 +69,7 @@ in
         # silently, conflicts abort startup.
         keymap = {
           global = {
-            # Defaults sit on ctrl-t, which tmux owns as prefix2 - the transcript
+            # Defaults sit on ctrl-t, which tmux owns as its prefix - the transcript
             # was simply unreachable.
             open_transcript = "alt-t";
 

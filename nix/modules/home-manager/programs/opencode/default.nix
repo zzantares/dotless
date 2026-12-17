@@ -51,8 +51,8 @@ in
       };
 
       keybinds = {
-        # Dead keys in this terminal stack: wezterm's leader is ctrl+t, tmux's
-        # prefix is C-b with prefix2 C-t, so neither ever reaches opencode.
+        # Dead keys in this terminal stack: the emulators take ctrl+g as their
+        # leader and the multiplexers take ctrl+t, so neither reaches opencode.
         variant_cycle = "<leader>v";
         session_background = "<leader>b";
         sidebar_toggle = "<leader>p";

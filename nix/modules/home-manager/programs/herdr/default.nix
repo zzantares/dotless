@@ -97,12 +97,10 @@ in
       # Keys follow tmux and wezterm (config/wezterm/wezterm.lua), including
       # Colemak-DH directions: h=up, k=down, j=left, l=right.
       keys = {
-        # C-b, plus C-t as tmux's prefix2. Terminals that own C-t (wezterm,
-        # ghostty) shadow it; passthrough ones deliver it here.
-        prefix = [
-          "ctrl+b"
-          "ctrl+t"
-        ];
+        # C-t, as in tmux: no terminal emulator binds it, so it arrives
+        # everywhere. Deliberately alone - herdr cannot send a literal prefix
+        # on, so a second one would eat C-b from nvim for good.
+        prefix = [ "ctrl+t" ];
 
         # Splits: v beside, s below, with the tmux punctuation as aliases.
         split_vertical = [

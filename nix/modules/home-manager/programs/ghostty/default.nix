@@ -6,10 +6,11 @@
 }:
 
 let
-  # Same leader as WezTerm, so one prefix drives both. A key sequence swallows
-  # the prefix, so a nested tmux keeps C-b and its C-t prefix2 is inert here -
-  # exactly what programs/tmux documents.
-  seq = key: action: "ctrl+t>${key}=${action}";
+  # C-g is the terminal-emulator prefix here and in WezTerm; C-t belongs to the
+  # multiplexers, and ghostty binds nothing to it, so tmux and herdr receive it
+  # untouched. C-g is the cheapest key to swallow: nvim leaves it on file info
+  # and zsh on send-break, which C-c covers. `C-g C-g` sends it back anyway.
+  seq = key: action: "ctrl+g>${key}=${action}";
 
   # Colemak-DH: h=up, j=left, k=down, l=right. Ghostty binds none of these by
   # default, so there is nothing to unbind first.
@@ -78,8 +79,8 @@ in
       window-save-state = "always";
 
       keybind = [
-        # Prefix then prefix sends a literal C-t to the program (0x14).
-        (seq "ctrl+t" "text:\\x14")
+        # Prefix then prefix sends a literal C-g to the program (0x07).
+        (seq "ctrl+g" "text:\\x07")
 
         # Splits. tmux names the divider (% vertical, " horizontal); v/s are the
         # vim aliases, :vsplit and :split.

@@ -137,17 +137,17 @@ config.front_end = "OpenGL"
 
 -- ============================================================================
 -- tmux-style key bindings
---   Leader / prefix: CTRL+t  (press & release, then the command key)
+--   Leader / prefix: CTRL+g  (press & release, then the command key)
 --   "windows" in tmux == tabs in wezterm; "panes" map 1:1.
---   This is WezTerm's own multiplexer layer. It nests cleanly with tmux: WezTerm
---   owns CTRL+t while tmux keeps its CTRL+b prefix (see programs/tmux), so a tmux
---   session running inside WezTerm receives CTRL+b untouched.
+--   CTRL+g is the terminal-emulator prefix, here and in ghostty. CTRL+t belongs
+--   to the multiplexers and WezTerm binds nothing to it, so a nested tmux or
+--   herdr receives its own prefix untouched (see programs/tmux).
 -- ============================================================================
 -- tmux-style: effectively never expire the prefix while waiting for the command
 -- key. WezTerm has no true "no timeout", so use a large value; the 1s default
 -- made fast two-key combos feel rushed.
 config.leader =
-    { key = "t", mods = "CTRL", timeout_milliseconds = 1000 * 60 * 60 }
+    { key = "g", mods = "CTRL", timeout_milliseconds = 1000 * 60 * 60 }
 
 -- ---------------------------------------------------------------------------
 -- Workspace MRU (most-recently-active first).
@@ -523,13 +523,13 @@ local open_ws_picker = wezterm.action_callback(function(window, pane)
 end)
 
 config.keys = {
-    -- Send a literal CTRL+t to the program (tmux convention: prefix then prefix).
-    -- Requires CTRL held on the 2nd key so it doesn't shadow `LEADER t` (the
-    -- workspace switcher below).
+    -- Send a literal CTRL+g to the program (tmux convention: prefix then prefix).
+    -- The leader swallows CTRL+g, which zsh uses for send-break; this hands it
+    -- back. CTRL on the 2nd key keeps `LEADER g` (last workspace) free.
     {
-        key = "t",
+        key = "g",
         mods = "LEADER|CTRL",
-        action = act.SendKey({ key = "t", mods = "CTRL" }),
+        action = act.SendKey({ key = "g", mods = "CTRL" }),
     },
 
     -- Splits  (tmux: % = left/right divider, " = top/bottom divider)

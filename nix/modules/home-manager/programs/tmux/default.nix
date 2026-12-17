@@ -131,17 +131,14 @@ in
       (lib.mkBefore (lib.readFile ./tmux.conf))
       (lib.mkAfter themeConf)
       (lib.mkAfter ''
-        # Second prefix: C-t, in ADDITION to C-b. Its effect is terminal-dependent
-        # by design (and self-adapting — same config everywhere):
-        #   - WezTerm/Ghostty own C-t as their leader (native workspaces/splits), so
-        #     it never reaches tmux; this line is inert (shadowed) in those terminals,
-        #     and C-b remains the tmux prefix when nested inside them.
-        #   - A passthrough terminal like Alacritty forwards C-t to tmux, where it acts
-        #     as a prefix — making tmux the "workspace" layer (prefix+T/B = `t` picker),
-        #     a WezTerm-workspaces-like experience without a native multiplexer.
-        # `send-prefix -2` lets <prefix> C-t emit a literal C-t to apps running inside.
-        set -g prefix2 C-t
-        bind C-t send-prefix -2
+        # C-t is the prefix of every multiplexer here, herdr included, and no
+        # terminal emulator binds it - so it reaches tmux in all of them. There
+        # is deliberately no second prefix: C-b falls through to the program,
+        # where nvim pages back with it. `send-prefix` lets <prefix> C-t emit a
+        # literal C-t to apps inside.
+        set -g prefix C-t
+        set -gu prefix2
+        bind C-t send-prefix
 
         # Creates a menu for tmux-fzf that exposes agent sessions (defined in overlays)
         bind o display-popup -E "${pkgs.tmux-agent-picker}/bin/tmux-agent-picker"

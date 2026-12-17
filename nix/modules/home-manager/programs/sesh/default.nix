@@ -46,7 +46,7 @@ let
       pkgs.herdr
     ];
     text = ''
-      # ^t is tmux's prefix2, so a popup never sees it: the tmux filter lives on
+      # ^t is tmux's prefix, so a popup never sees it: the tmux filter lives on
       # ^s, not upstream's ^t. The Colemak directions are repeated from
       # programs.fzf.defaultOptions - a popup may not inherit FZF_DEFAULT_OPTS.
       selected=$(

@@ -39,16 +39,20 @@ assert lib.pipe settings.theme [
 ];
 assert lib.head settings."window-theme" == "system";
 # The leader layer is the point of the module: without the prefix passthrough a
-# nested program can never receive a literal C-t.
-assert has "ctrl+t>ctrl+t=text:\\x14";
+# nested program can never receive a literal C-g, which zsh uses for
+# send-break.
+assert has "ctrl+g>ctrl+g=text:\\x07";
 # Colemak-DH, not vim: h is up and j is left in all four tools.
-assert has "ctrl+t>h=goto_split:up";
-assert has "ctrl+t>j=goto_split:left";
-assert has "ctrl+t>k=goto_split:down";
-assert has "ctrl+t>l=goto_split:right";
+assert has "ctrl+g>h=goto_split:up";
+assert has "ctrl+g>j=goto_split:left";
+assert has "ctrl+g>k=goto_split:down";
+assert has "ctrl+g>l=goto_split:right";
 assert has "resize/h=resize_split:up,20";
 # An active key table is invisible in ghostty; this is the way out.
 assert has "resize/catch_all=deactivate_key_table";
+# Nothing may claim C-t: tmux and herdr take it as their prefix in every
+# terminal, which only holds while ghostty passes it through.
+assert !(lib.any (lib.hasPrefix "ctrl+t") keybinds);
 pkgs.runCommand "ghostty-keybinds-check" { } ''
   export HOME="$PWD"
   ${lib.getExe pkgs.ghostty} +validate-config --config-file=${cfg}
