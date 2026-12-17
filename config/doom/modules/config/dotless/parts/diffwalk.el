@@ -17,6 +17,7 @@
       (kbd "d") #'diffwalk-visit-diff
       (kbd "o") #'diffwalk-visit
       (kbd "f") #'diffwalk-toggle-follow
+      (kbd "c") #'diffwalk-toggle-heatmap
       (kbd "N") #'diffwalk-toggle-narrow
       (kbd "r") #'diffwalk-refresh
       (kbd "q") #'diffwalk-close

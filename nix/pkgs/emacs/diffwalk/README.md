@@ -24,7 +24,8 @@ beside it.
 
 In the tree: `RET` hands the point to the diff, `o` opens the file, `d` shows the
 diff of the line at point, `f` stops the diff following the point, `N` narrows,
-`r` re-reads, `q` closes, `w` `>` `<` size the tree. `j` in the diff steps back
+`c` colours the files by how much they changed, `r` re-reads, `q` closes,
+`w` `>` `<` size the tree. `j` in the diff steps back
 to the tree the way `l` stepped into it.
 
 `SPC g T` in a buffer that holds no diff closes a tree instead of opening one.
@@ -143,12 +144,33 @@ touches it, which this will put at the top and does not pretend not to.
 
 Nil orders by nothing and leaves every level in the order the diff wrote it.
 
+`diffwalk-heatmap` is the heat behind a file's name - `c` in the tree, off by
+default. Where `diffwalk-sort` puts churn first the order has already said it;
+the heatmap is for the other orders, and for a glance.
+
+A level is a file's **rank** among the tree's own files, so the coolest file of
+a diff is the bottom step and the hottest the top whether it holds three files
+or three hundred. Files that changed as much as each other are one colour. Two
+things are deliberately off the scale: directories, whose churn is their whole
+subtree's and would put every one of them at the top, and files git could not
+count, which have no churn to rank rather than the least of it.
+
+`diffwalk-heatmap-color` and `-intensity` are what the steps are blended from,
+and `diffwalk-heatmap-levels` how many there are. The colour is mixed into the
+frame's own background as the tree is drawn, so a theme change is picked up by
+the next draw and a terminal that never said what its background is gets no
+heat rather than a guess.
+
 ## Extending it
 
 `diffwalk-sort-criteria` is what the keys of `diffwalk-sort` mean. A comparator
 takes two nodes and returns a negative number, a positive one, or zero to leave
 them to the next criterion; adding one orders by anything a node carries, and
 `diffwalk-churn` is the count the default reads.
+
+`diffwalk-heatmap-face-function` is the face of a heat level, given the level
+and how many there are. Returning a `:foreground` instead of the default's
+`:background` is the quiet version of the same toggle.
 
 `diffwalk-label-function` is what draws a line, and
 `diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`

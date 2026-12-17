@@ -25,6 +25,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'color)
 (require 'seq)
 (require 'subr-x)
 (require 'diffwalk-core)
@@ -66,6 +67,39 @@ Off by default, which is what a borrowed buffer wants: a status buffer
 narrowed hides the headers and the stashes you drive it by.  `N' turns it on
 for one tree."
   :type 'boolean
+  :group 'diffwalk)
+
+(defcustom diffwalk-heatmap nil
+  "Whether a file's background says how much of the diff it is.
+Off by default, and `c' is what turns it on: it is a glance at where the
+churn is, not a way to read a tree all day - and where `diffwalk-sort' puts
+churn first the order has already said it."
+  :type 'boolean
+  :group 'diffwalk)
+
+(defcustom diffwalk-heatmap-levels 5
+  "Steps of heat between the coolest file of a tree and the hottest."
+  :type 'integer
+  :group 'diffwalk)
+
+(defcustom diffwalk-heatmap-color "#ff4d3d"
+  "The colour the hottest step is blended towards."
+  :type 'color
+  :group 'diffwalk)
+
+(defcustom diffwalk-heatmap-intensity 0.4
+  "How far towards `diffwalk-heatmap-color' the hottest step is blended.
+1.0 is that colour itself, which no theme wants its own text drawn on."
+  :type 'float
+  :group 'diffwalk)
+
+(defcustom diffwalk-heatmap-face-function #'diffwalk-heat-face
+  "Function returning the face of a heat level.
+Called with the level and how many there are, and returns a face - a plist, a
+face name, or nil for no heat.  The default warms the frame's own background,
+so a theme change is picked up by the next draw; returning a `:foreground'
+instead is the quiet version of the same toggle."
+  :type 'function
   :group 'diffwalk)
 
 (defcustom diffwalk-width nil
@@ -154,15 +188,17 @@ do not.  Anything else - added, deleted, renamed, untracked - gets a letter."
 
 (defun diffwalk-label (node)
   "Return the text drawn after NODE's icon."
-  (if (plist-get node :dir)
-      (concat (propertize (plist-get node :name) 'face 'treemacs-directory-face)
-              (diffwalk--counts node))
-    (concat (propertize (plist-get node :name) 'face 'treemacs-file-face)
-            (diffwalk--marker node)
-            (diffwalk--counts node)
-            (let ((from (plist-get node :from)))
-              (and from (concat " " (propertize (concat "<- " from)
-                                                'face 'diffwalk-status)))))))
+  (diffwalk--heat
+   node
+   (if (plist-get node :dir)
+       (concat (propertize (plist-get node :name) 'face 'treemacs-directory-face)
+               (diffwalk--counts node))
+     (concat (propertize (plist-get node :name) 'face 'treemacs-file-face)
+             (diffwalk--marker node)
+             (diffwalk--counts node)
+             (let ((from (plist-get node :from)))
+               (and from (concat " " (propertize (concat "<- " from)
+                                                 'face 'diffwalk-status))))))))
 
 (defun diffwalk--header (label totals)
   "Return the header line for LABEL and TOTALS."
@@ -199,6 +235,10 @@ do not.  Anything else - added, deleted, renamed, untracked - gets a letter."
 (defvar-local diffwalk--narrow nil
   "Whether this tree narrows the diff, as opposed to scrolling it.")
 
+(defvar-local diffwalk--heat nil
+  "Hash of churn to heat level over this tree's files, or nil.
+The scale is the tree's own, so a level means the same thing on no other.")
+
 (defvar-local diffwalk--followed nil
   "Key of the node the diff was last scrolled to.
 So that the several commands a keystroke runs reveal it once, and so that a
@@ -211,6 +251,107 @@ command which leaves the point where it was reveals nothing.")
   "In a diff buffer, the tree buffer navigating it.
 How a second `diffwalk' finds the tree a buffer already has rather than
 drawing a second one.")
+
+;;;; How hot a line is
+
+(defun diffwalk--leaf-churns (nodes)
+  "Return the churn of every file under NODES, a directory's being its files'."
+  (seq-mapcat
+   (lambda (node)
+     (if (plist-get node :dir)
+         (diffwalk--leaf-churns (plist-get node :children))
+       (list (diffwalk-churn node))))
+   nodes))
+
+(defun diffwalk-heat-scale (items)
+  "Return a hash of churn to heat level over the files ITEMS hold.
+A file's rank among this tree's files, not its count: one lockfile is 400
+lines of many a diff, and on an absolute scale every other file in it is the
+same shade of cold.
+
+Directories are not on the scale and are not drawn on it.  A directory's
+churn is its whole subtree's, which outruns any one file under it, so every
+directory would sit at the top of a scale it shares with files.
+
+A file git could not count is not on it either: it has no churn to rank, and
+the coolest step would say it changed least rather than unmeasurably.
+
+The coolest file of a tree is the bottom step and the hottest the top, so the
+spread is the same whether a diff holds three files or three hundred.  A tree
+whose files all changed as much as each other is all one step: there is no
+spread to draw."
+  (let* ((levels diffwalk-heatmap-levels)
+         (churns (sort (seq-filter (lambda (churn) (> churn 0))
+                                   (diffwalk--leaf-churns items))
+                       #'<))
+         (span (max 1 (1- (length churns))))
+         (table (make-hash-table :test 'eql))
+         (rank 0))
+    (when (> levels 0)
+      (dolist (churn churns)
+        ;; The first of a value is its rank, so files that changed as much as
+        ;; each other are the one colour whatever order they were read in.
+        (unless (gethash churn table)
+          (puthash churn
+                   (1+ (floor (* (1- levels) (/ (float rank) span))))
+                   table))
+        (setq rank (1+ rank))))
+    table))
+
+(defun diffwalk--heat-level (node)
+  "Return NODE's heat as a level of `diffwalk-heatmap-levels', or nil."
+  (and diffwalk-heatmap
+       diffwalk--heat
+       (not (plist-get node :dir))
+       (gethash (diffwalk-churn node) diffwalk--heat)))
+
+(defun diffwalk--color-rgb (color)
+  "Return COLOR as three components of 0.0 to 1.0, or nil for no such colour.
+Read off the spec, not `color-name-to-rgb\='s frame: a terminal resolves a
+colour through its own map, which answers `#282c34\=' with the nearest of 256 -
+and a red heatmap drawn through that comes out blue.  A name the frame alone
+knows is still asked of it, where it can answer exactly."
+  (let ((values (or (color-values-from-color-spec color)
+                    (and (display-graphic-p)
+                         (mapcar (lambda (value) (* 65535 value))
+                                 (color-name-to-rgb color))))))
+    (and values (mapcar (lambda (value) (/ value 65535.0)) values))))
+
+(defun diffwalk--blend (color background fraction)
+  "Return COLOR mixed FRACTION of the way into BACKGROUND, as a hex string.
+Nil where either is no colour that can be read: a frame that was never told
+its background answers `unspecified-bg\=', and there is nothing to mix into."
+  (let ((a (diffwalk--color-rgb color))
+        (b (diffwalk--color-rgb background)))
+    (and a b
+         (apply #'color-rgb-to-hex
+                (append (cl-mapcar (lambda (x y)
+                                     (+ (* x fraction) (* y (- 1 fraction))))
+                                   a b)
+                        '(2))))))
+
+(defun diffwalk-heat-face (level levels)
+  "Return the face of heat LEVEL of LEVELS: this frame's background, warmed.
+Computed rather than kept, so the theme it is blended from is the one on
+screen."
+  (let ((color (diffwalk--blend
+                diffwalk-heatmap-color
+                (face-attribute 'default :background nil t)
+                (* diffwalk-heatmap-intensity (/ (float level) levels)))))
+    (and color (list :background color))))
+
+(defun diffwalk--heat (node label)
+  "Return LABEL with NODE's heat behind it, or LABEL as it was.
+Appended, so whatever the label already draws in a face of its own keeps
+drawing it: heat is the background and nothing else."
+  (let* ((level (diffwalk--heat-level node))
+         (face (and level (funcall diffwalk-heatmap-face-function
+                                   level diffwalk-heatmap-levels))))
+    (if (not face)
+        label
+      (let ((heated (copy-sequence label)))
+        (add-face-text-property 0 (length heated) face t heated)
+        heated))))
 
 ;;;; The pair of windows
 
@@ -533,6 +674,9 @@ hides the headers and the stashes you drive it by."
     ;; window is the diff, so splitting it is the friction the tree removes.
     (define-key map "o" #'diffwalk-visit)
     (define-key map "f" #'diffwalk-toggle-follow)
+    ;; `c' is treemacs' prefix for creating files and directories, which a
+    ;; tree of a diff that has already happened has no use for.
+    (define-key map "c" #'diffwalk-toggle-heatmap)
     ;; `N' rather than `n', which is `treemacs-next-line': the tree is walked
     ;; with it.
     (define-key map "N" #'diffwalk-toggle-narrow)
@@ -657,6 +801,8 @@ narrows the diff it navigates."
                                diffwalk--files files
                                diffwalk--narrow narrow
                                diffwalk--followed nil
+                               ;; Before the labels are drawn, which read it.
+                               diffwalk--heat (diffwalk-heat-scale items)
                                treemacs-space-between-root-nodes nil
                                ;; `treemacs-mode' locks its buffers at
                                ;; `treemacs-width'.  A diff tree is read by the
@@ -747,6 +893,32 @@ A tree already drawn for DIFF is re-read rather than doubled."
                        'diffwalk-refresh-hook
                      'diffwalk-open-hook))))
     buffer))
+
+(defun diffwalk--redraw ()
+  "Draw this tree again from the nodes it already holds.
+What a toggle wants where `diffwalk-refresh' is a re-read: the same nodes and
+the same sections, drawn differently.  The locals are read out first -
+`treemacs-initialize' wipes them, and the render puts them back."
+  (let ((source diffwalk--source)
+        (diff diffwalk--diff-buffer)
+        (items diffwalk--items)
+        (files diffwalk--files)
+        (narrow diffwalk--narrow)
+        (line (line-number-at-pos)))
+    (diffwalk--render source diff items files narrow)
+    (goto-char (point-min))
+    (forward-line (1- line))
+    (diffwalk--skip-hidden-parent)))
+
+(defun diffwalk-toggle-heatmap ()
+  "Turn the heat behind this tree's files on or off.
+The scale is the tree's own and the colour the frame's own, so both are read
+again as it is drawn."
+  (interactive)
+  (setq diffwalk-heatmap (not diffwalk-heatmap))
+  (when (diffwalk--tree-buffer-p (current-buffer))
+    (diffwalk--redraw))
+  (message "diffwalk: heatmap %s" (if diffwalk-heatmap "on" "off")))
 
 (defun diffwalk-refresh ()
   "Re-read this tree from the diff it navigates.

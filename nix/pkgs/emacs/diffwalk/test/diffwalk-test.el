@@ -100,6 +100,129 @@
                   (diffwalk-test--source :label "a..b"))
                  "*diffwalk: a..b*")))
 
+;;;; How hot a line is
+
+(defun diffwalk-test--leaves (&rest churns)
+  "Return a file node per one of CHURNS, as a tree of one level."
+  (mapcar (lambda (churn) (list :name (format "f%d.el" churn) :added churn))
+          churns))
+
+(defun diffwalk-test--levels (scale &rest churns)
+  "Return the level SCALE gives each of CHURNS."
+  (mapcar (lambda (churn) (gethash churn scale)) churns))
+
+(ert-deftest diffwalk-test-heat-spreads-the-coolest-to-the-hottest ()
+  "The ends of the scale are the ends of the tree, not of some absolute."
+  (let ((diffwalk-heatmap-levels 5))
+    (should (equal (diffwalk-test--levels
+                    (diffwalk-heat-scale (diffwalk-test--leaves 1 50 99))
+                    1 50 99)
+                   '(1 3 5)))))
+
+(ert-deftest diffwalk-test-heat-is-a-rank-not-a-count ()
+  "One lockfile must not leave every other file the same shade of cold."
+  (let ((diffwalk-heatmap-levels 5))
+    (should (equal (diffwalk-test--levels
+                    (diffwalk-heat-scale
+                     (diffwalk-test--leaves 1 2 3 4 400))
+                    1 2 3 4 400)
+                   '(1 2 3 4 5)))))
+
+(ert-deftest diffwalk-test-heat-gives-equal-files-equal-heat ()
+  "Two files that changed as much are one colour, in any order."
+  (let* ((diffwalk-heatmap-levels 5)
+         (scale (diffwalk-heat-scale (diffwalk-test--leaves 7 1 7 90))))
+    (should (equal (diffwalk-test--levels scale 1 7 7 90) '(1 2 2 5)))))
+
+(ert-deftest diffwalk-test-heat-of-one-spread-is-one-step ()
+  "Files that all changed as much as each other have no spread to draw."
+  (let ((diffwalk-heatmap-levels 5))
+    (should (equal (diffwalk-test--levels
+                    (diffwalk-heat-scale (diffwalk-test--leaves 3 3 3)) 3)
+                   '(1)))))
+
+(ert-deftest diffwalk-test-heat-leaves-the-directories-off-the-scale ()
+  "A directory's churn is its subtree's, and outruns every file under it."
+  (let* ((diffwalk-heatmap-levels 5)
+         (scale (diffwalk-heat-scale
+                 (list (list :name "src" :dir t :added 100
+                             :children (diffwalk-test--leaves 1 99))))))
+    (should (equal (diffwalk-test--levels scale 1 99 100) '(1 5 nil)))))
+
+(ert-deftest diffwalk-test-heat-leaves-an-uncounted-file-off-it ()
+  "A binary has no churn to rank, and is not the file that changed least."
+  (let* ((diffwalk-heatmap-levels 5)
+         (scale (diffwalk-heat-scale
+                 (list (list :name "logo.png" :binary t)
+                       (list :name "new.el" :status "?")
+                       (list :name "a.el" :added 4)))))
+    (should (equal (diffwalk-test--levels scale 0 4) '(nil 1)))))
+
+(ert-deftest diffwalk-test-heat-level-is-nothing-with-the-heatmap-off ()
+  "The scale is built either way; what the option gates is drawing it."
+  (let ((diffwalk--heat (diffwalk-heat-scale (diffwalk-test--leaves 1 9))))
+    (should (null (let ((diffwalk-heatmap nil))
+                    (diffwalk--heat-level '(:name "f9.el" :added 9)))))
+    (should (let ((diffwalk-heatmap t))
+              (diffwalk--heat-level '(:name "f9.el" :added 9))))))
+
+(ert-deftest diffwalk-test-blend-mixes-into-the-background ()
+  "Half way from white to black is the grey in between."
+  (should (equal (diffwalk--blend "#ffffff" "#000000" 0.5) "#7f7f7f")))
+
+(ert-deftest diffwalk-test-blend-reads-the-colour-off-the-spec ()
+  "Through `color-name-to-rgb' a terminal answers `#282c34' with pure blue,
+and every step of a red heatmap came out purple."
+  (let ((blended (diffwalk--blend "#ff4d3d" "#282c34" 0.4)))
+    (should (equal blended "#7e3937"))
+    (should (> (string-to-number (substring blended 1 3) 16)
+               (string-to-number (substring blended 5 7) 16)))))
+
+(ert-deftest diffwalk-test-blend-has-nothing-to-mix-into-on-a-tty ()
+  "A frame never told its background answers `unspecified-bg'."
+  (should (null (diffwalk--blend "#ff4d3d" "unspecified-bg" 0.4)))
+  (should (null (diffwalk-heat-face 5 5))))
+
+(ert-deftest diffwalk-test-label-carries-the-heat-behind-it ()
+  "Behind, so the counts keep the faces that say which is which."
+  (let* ((diffwalk-heatmap t)
+         (diffwalk--heat (diffwalk-heat-scale (diffwalk-test--leaves 3)))
+         (diffwalk-heatmap-face-function
+          (lambda (_level _levels) '(:background "#112233")))
+         (label (diffwalk-label '(:name "a.el" :status "M" :added 3))))
+    (should (equal (substring-no-properties label) "a.el +3"))
+    (should (equal (get-text-property 0 'face label)
+                   '(treemacs-file-face (:background "#112233"))))
+    (should (equal (get-text-property (1- (length label)) 'face label)
+                   '(diffwalk-insertions (:background "#112233"))))))
+
+(ert-deftest diffwalk-test-label-of-a-directory-carries-none ()
+  "Directories are off the scale, so there is no level to draw."
+  (let* ((diffwalk-heatmap t)
+         (diffwalk--heat (diffwalk-heat-scale (diffwalk-test--leaves 3)))
+         (diffwalk-heatmap-face-function
+          (lambda (_level _levels) '(:background "#112233")))
+         (label (diffwalk-label '(:name "src" :dir t :added 3))))
+    (should (equal (get-text-property 0 'face label)
+                   'treemacs-directory-face))))
+
+(ert-deftest diffwalk-test-label-takes-the-face-it-is-given ()
+  "The quiet version of the same toggle, and no fork to get it."
+  (let* ((diffwalk-heatmap t)
+         (diffwalk--heat (diffwalk-heat-scale (diffwalk-test--leaves 3)))
+         (diffwalk-heatmap-face-function
+          (lambda (level _levels) (list :foreground (format "#00000%d" level))))
+         (label (diffwalk-label '(:name "a.el" :status "M" :added 3))))
+    (should (equal (get-text-property 0 'face label)
+                   '(treemacs-file-face (:foreground "#000001"))))))
+
+(ert-deftest diffwalk-test-toggle-heatmap-outside-a-tree-draws-nothing ()
+  "The option is global, so `M-x' on it anywhere is the option and no draw."
+  (let ((diffwalk-heatmap nil))
+    (with-temp-buffer
+      (diffwalk-toggle-heatmap)
+      (should diffwalk-heatmap))))
+
 ;;;; Node keys
 
 (ert-deftest diffwalk-test-node-key-is-the-path-without-a-group ()
@@ -327,6 +450,36 @@ window, which one pair alone always is."
       (should ran))))
 
 ;;;; Opening
+
+(ert-deftest diffwalk-test-redraw-draws-the-nodes-it-already-holds ()
+  "What a toggle wants: the same nodes, the same line, and git asked nothing.
+The locals are read out before the render, which is what wipes them."
+  (let ((pane (generate-new-buffer " *diffwalk-test-pane*"))
+        (diff (generate-new-buffer " *diffwalk-test-diff*"))
+        (drawn nil))
+    (unwind-protect
+        (diffwalk-test--with-stubs
+            ((diffwalk--render (lambda (&rest args) (setq drawn args)))
+             (diffwalk--skip-hidden-parent #'ignore))
+          (with-current-buffer pane
+            (let ((source (diffwalk-test--source)))
+              (setq-local diffwalk--source source
+                          diffwalk--diff-buffer diff
+                          diffwalk--items '((:name "a.el" :added 1))
+                          diffwalk--files '((:file "a.el" :added 1))
+                          diffwalk--narrow t)
+              (insert "one\ntwo\nthree\n")
+              (goto-char (point-min))
+              (forward-line 2)
+              (diffwalk--redraw)
+              (should (eq (nth 0 drawn) source))
+              (should (eq (nth 1 drawn) diff))
+              (should (equal (nth 2 drawn) '((:name "a.el" :added 1))))
+              (should (equal (nth 3 drawn) '((:file "a.el" :added 1))))
+              (should (eq (nth 4 drawn) t))
+              (should (= (line-number-at-pos) 3)))))
+      (kill-buffer pane)
+      (kill-buffer diff))))
 
 (ert-deftest diffwalk-test-open-reads-the-source-and-claims-the-diff ()
   "Drawing is treemacs'; what is asserted is what the tree was handed."
