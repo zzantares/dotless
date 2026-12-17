@@ -157,9 +157,17 @@ count, which have no churn to rank rather than the least of it.
 
 `diffwalk-heatmap-color` and `-intensity` are what the steps are blended from,
 and `diffwalk-heatmap-levels` how many there are. The colour is mixed into the
-frame's own background as the tree is drawn, so a theme change is picked up by
-the next draw and a terminal that never said what its background is gets no
-heat rather than a guess.
+frame's own background as the tree is drawn, so a light theme gets pale warm
+tints and a dark one dark warm tints off the same option, and a terminal that
+never said what its background is gets no heat rather than a guess.
+
+A tree already open when the desktop's appearance changes is drawn again, which
+is what it takes: `load-theme` repaints a face, and a step of heat is the hex it
+blended out of a background that has just changed. One switch runs
+`enable-theme-functions` several times over - Custom enables the `user` theme
+beside the real one - so the hook queues a single idle redraw rather than
+drawing on each, and reads the faces that settled rather than the ones halfway
+there.
 
 ## Extending it
 

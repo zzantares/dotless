@@ -481,6 +481,94 @@ The locals are read out before the render, which is what wipes them."
       (kill-buffer pane)
       (kill-buffer diff))))
 
+(defun diffwalk-test--tree-buffer ()
+  "Return a new buffer that passes for a live tree."
+  (let ((buffer (generate-new-buffer " *diffwalk-test-tree*")))
+    (with-current-buffer buffer
+      (setq-local diffwalk--source (diffwalk-test--source)
+                  diffwalk--diff-buffer (current-buffer)
+                  diffwalk--items '((:name "a.el" :added 1))
+                  diffwalk--files '((:file "a.el" :added 1))))
+    buffer))
+
+(ert-deftest diffwalk-test-retheme-queues-one-redraw-for-a-switch ()
+  "A switch runs the hook several times: Custom enables `user' beside the
+theme, and disabling the old one adds another.  One of them is one redraw."
+  (let ((diffwalk-heatmap t)
+        (diffwalk--retheming nil)
+        (queued 0))
+    (diffwalk-test--with-stubs
+        ((run-with-idle-timer (lambda (&rest _) (setq queued (1+ queued)))))
+      (diffwalk--retheme 'user)
+      (diffwalk--retheme 'nordic-night)
+      (diffwalk--retheme 'nordic-night)
+      (should (= queued 1))
+      (should diffwalk--retheming))))
+
+(ert-deftest diffwalk-test-retheme-queues-again-once-it-has-drawn ()
+  "The flag is the queue, so it is cleared by the draw it queued."
+  (let ((diffwalk-heatmap t)
+        (diffwalk--retheming nil)
+        (queued 0))
+    (diffwalk-test--with-stubs
+        ((run-with-idle-timer (lambda (&rest _) (setq queued (1+ queued)))))
+      (diffwalk--retheme 'nordic-night)
+      (diffwalk--redraw-trees)
+      (should-not diffwalk--retheming)
+      (diffwalk--retheme 'doom-solarized-light)
+      (should (= queued 2)))))
+
+(ert-deftest diffwalk-test-retheme-draws-nothing-without-the-heatmap ()
+  "Every other face a label draws in is repainted by the theme itself."
+  (let ((diffwalk-heatmap nil)
+        (diffwalk--retheming nil)
+        (queued 0))
+    (diffwalk-test--with-stubs
+        ((run-with-idle-timer (lambda (&rest _) (setq queued (1+ queued)))))
+      (diffwalk--retheme 'doom-solarized-light)
+      (should (= queued 0))
+      (should-not diffwalk--retheming))))
+
+(ert-deftest diffwalk-test-retheme-redraws-every-tree-and-nothing-else ()
+  "Shown or not: a tree buried in the background is read again as it is."
+  (let ((one (diffwalk-test--tree-buffer))
+        (two (diffwalk-test--tree-buffer))
+        (plain (generate-new-buffer " *diffwalk-test-plain*"))
+        (drawn nil))
+    (unwind-protect
+        (diffwalk-test--with-stubs
+            ((diffwalk--render
+              (lambda (&rest _) (push (current-buffer) drawn)))
+             (diffwalk--skip-hidden-parent #'ignore))
+          (diffwalk--redraw-trees)
+          (should (equal (sort (mapcar #'buffer-name drawn) #'string<)
+                         (sort (mapcar #'buffer-name (list one two)) #'string<)))
+          (should-not (memq plain drawn)))
+      (kill-buffer one)
+      (kill-buffer two)
+      (kill-buffer plain))))
+
+(ert-deftest diffwalk-test-retheme-draws-the-rest-when-one-fails ()
+  "A theme change must not leave every other tree in the old colours."
+  (let ((one (diffwalk-test--tree-buffer))
+        (two (diffwalk-test--tree-buffer))
+        (drawn 0))
+    (unwind-protect
+        (diffwalk-test--with-stubs
+            ((diffwalk--render
+              (lambda (&rest _)
+                (setq drawn (1+ drawn))
+                (when (= drawn 1) (error "No window for this one"))))
+             (diffwalk--skip-hidden-parent #'ignore))
+          (diffwalk--redraw-trees)
+          (should (= drawn 2)))
+      (kill-buffer one)
+      (kill-buffer two))))
+
+(ert-deftest diffwalk-test-retheme-is-on-the-hook-emacs-runs ()
+  "`enable-theme-functions' is `custom.el\='s own, run once a theme is on."
+  (should (memq #'diffwalk--retheme enable-theme-functions)))
+
 (ert-deftest diffwalk-test-open-reads-the-source-and-claims-the-diff ()
   "Drawing is treemacs'; what is asserted is what the tree was handed."
   (diffwalk-test--with-frame

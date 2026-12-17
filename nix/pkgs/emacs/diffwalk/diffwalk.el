@@ -910,6 +910,39 @@ the same sections, drawn differently.  The locals are read out first -
     (forward-line (1- line))
     (diffwalk--skip-hidden-parent)))
 
+(defvar diffwalk--retheming nil
+  "Whether a redraw of every tree is already queued for a theme change.")
+
+(defun diffwalk--redraw-trees ()
+  "Draw every live tree again, shown or not.
+An error in one is reported and the rest are still drawn: a theme change must
+not leave every other tree in the old theme's colours."
+  (setq diffwalk--retheming nil)
+  (dolist (buffer (buffer-list))
+    (when (diffwalk--tree-buffer-p buffer)
+      (with-current-buffer buffer
+        (with-demoted-errors "diffwalk: %S"
+          (diffwalk--redraw))))))
+
+(defun diffwalk--retheme (&optional _theme)
+  "Queue a redraw of every tree, the heat being a colour and not a face.
+`load-theme' repaints what a label draws in a face of its own.  The heat is
+the hex a level blended into a background that has just changed, and nothing
+but a draw reads it again.
+
+Queued rather than drawn, because one switch is several of these: Custom
+enables the `user\=' theme beside the theme itself, and a switch that disables
+the old one first adds another - the first of them arriving before the new
+background is in place.  One idle timer is one redraw, of the faces that
+settled."
+  (when (and diffwalk-heatmap (not diffwalk--retheming))
+    (setq diffwalk--retheming t)
+    (run-with-idle-timer 0 nil #'diffwalk--redraw-trees)))
+
+;; Global, and the handler no-ops where there is no heat baked into a label and
+;; no tree to redraw.
+(add-hook 'enable-theme-functions #'diffwalk--retheme)
+
 (defun diffwalk-toggle-heatmap ()
   "Turn the heat behind this tree's files on or off.
 The scale is the tree's own and the colour the frame's own, so both are read
