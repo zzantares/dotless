@@ -127,11 +127,11 @@ linear_key_file="${LINEAR_API_KEY_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/sops-n
 # spellings; empty when it does not look like one.
 url_slug() {
 	local u="${1:-}"
-	u="${u#*://}"  # scheme
-	u="${u#*@}"    # user
+	u="${u#*://}" # scheme
+	u="${u#*@}"   # user
 	u="${u%/}"
 	u="${u%.git}"
-	u="${u/://}"   # scp-style host:owner/repo
+	u="${u/://}" # scp-style host:owner/repo
 	[[ "$u" == */*/* && "$u" != */*/*/* ]] || return 0
 	echo "${u,,}"
 }
@@ -347,14 +347,16 @@ linear_ticket() {
 # tracker.sh), which already holds the credentials, so this needs no token, no
 # email and no site of its own.
 jira_ticket() {
-	local repo="$1" pr="$2" candidate
+	local repo="$1" pr="$2" candidate key
 	have jq acli gh || return 0
 
-	candidate="$(gh pr view "$pr" -R "$repo" --json title,headRefName -q '.title + " " + .headRefName' 2>/dev/null |
-		grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | awk 'NR == 1')"
-	[[ -n "$candidate" ]] || return 0
-
-	jira_key "$candidate"
+	while read -r candidate; do
+		key="$(jira_key "$candidate")"
+		if [[ -n "$key" ]]; then
+			printf '%s\n' "$key"
+			return 0
+		fi
+	done < <(gh pr view "$pr" -R "$repo" --json title,headRefName -q '.headRefName + " " + .title' 2>/dev/null | grep -oE '[A-Z][A-Z0-9]+-[0-9]+' | awk '!seen[$0]++ && ++n <= 3')
 }
 
 # What to file <host/owner/repo>#<pr> under: its tracker key, else pr-<number>.
