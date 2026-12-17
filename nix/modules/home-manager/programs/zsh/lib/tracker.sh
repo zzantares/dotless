@@ -40,9 +40,9 @@ jira_browse_url() {
 	printf 'https://%s/browse/%s\n' "$site" "$1"
 }
 
-# One field of work item <key>: (<key> <field>). Jira keeps `key` at the top
-# level and the rest under `fields`, and acli has flattened that before, so try
-# both shapes.
+# One field of work item <key>: (<key> <field>). Jira keeps `key` on the
+# envelope rather than among the fields, so ask jira_key for that one; here it
+# would come back null. acli has flattened `fields` before, so try both shapes.
 jira_field() {
 	local key=$1 field=$2
 	_jira_ready || return 0
@@ -53,9 +53,14 @@ jira_field() {
 # <key> echoed back when it names a real work item, else nothing. Confirmed by
 # the key in the payload rather than by acli's exit status, which would not tell
 # a bogus key apart from a logged-out acli.
+#
+# Asks for `summary` and reads the key off the envelope: `--fields key` answers
+# null, because key is not one of the fields.
 jira_key() {
 	local key=$1 found
-	found="$(jira_field "$key" key)"
+	_jira_ready || return 0
+	found="$(acli jira workitem view "$key" --json --fields summary 2>/dev/null |
+		jq -r '.key // .fields.key // empty' 2>/dev/null || true)"
 	[[ "${found^^}" == "${key^^}" ]] && printf '%s\n' "$found"
 	return 0
 }
