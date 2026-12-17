@@ -206,16 +206,107 @@ stub can answer the three calls a tree needs."
                     (diffwalk-build '((:file "src/a.el") (:file "src/b.el")
                                       (:file "README.md"))
                                     "/tmp/wt"))
-                   '(("src" "a.el" "b.el") "README.md")))))
+                   '("README.md" ("src" "a.el" "b.el"))))))
 
-(ert-deftest diffwalk-test-build-sorts-directories-before-files ()
-  "Directories first, each group by name, as a file tree is drawn."
+(ert-deftest diffwalk-test-build-orders-the-hottest-sibling-first ()
+  "The lines changed, the most first: what is worth reading is at the top."
+  (should (equal (diffwalk-test--shape
+                  (diffwalk-build '((:file "cold.el" :added 1 :deleted 0)
+                                    (:file "hot.el" :added 40 :deleted 2)
+                                    (:file "warm.el" :added 5 :deleted 5))
+                                  "/tmp/wt"))
+                 '("hot.el" "warm.el" "cold.el"))))
+
+(ert-deftest diffwalk-test-build-orders-a-directory-by-its-whole-subtree ()
+  "A directory competes on what is under it, not on nothing."
+  (let ((diffwalk-collapse-dirs nil))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "a.el" :added 3 :deleted 0)
+                                      (:file "src/b.el" :added 9 :deleted 0))
+                                    "/tmp/wt"))
+                   '(("src" "b.el") "a.el")))))
+
+(ert-deftest diffwalk-test-build-orders-a-file-above-a-directory-it-ties ()
+  "Five lines in one file is denser than five files touched once."
+  (let ((diffwalk-collapse-dirs nil))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "src/a.el" :added 1 :deleted 0)
+                                      (:file "src/b.el" :added 1 :deleted 0)
+                                      (:file "src/c.el" :added 1 :deleted 0)
+                                      (:file "src/d.el" :added 1 :deleted 0)
+                                      (:file "src/e.el" :added 1 :deleted 0)
+                                      (:file "one.el" :added 5 :deleted 0))
+                                    "/tmp/wt"))
+                   '("one.el" ("src" "a.el" "b.el" "c.el" "d.el" "e.el"))))))
+
+(ert-deftest diffwalk-test-build-falls-back-to-the-name ()
+  "What churn and kind both leave tied is ordered the way it always was."
   (let ((diffwalk-collapse-dirs nil))
     (should (equal (diffwalk-test--shape
                     (diffwalk-build '((:file "z.el") (:file "a.el")
                                       (:file "zz/c.el") (:file "aa/c.el"))
                                     "/tmp/wt"))
-                   '(("aa" "c.el") ("zz" "c.el") "a.el" "z.el")))))
+                   '("a.el" "z.el" ("aa" "c.el") ("zz" "c.el"))))))
+
+(ert-deftest diffwalk-test-build-orders-every-level ()
+  "A directory's own children are ordered, not just the top of the tree."
+  (let ((diffwalk-collapse-dirs nil))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "src/cold.el" :added 1)
+                                      (:file "src/hot.el" :added 9))
+                                    "/tmp/wt"))
+                   '(("src" "hot.el" "cold.el"))))))
+
+(ert-deftest diffwalk-test-build-keeps-diff-order-without-criteria ()
+  "No criteria is the order the diff wrote, which `sort' being stable gives."
+  (let ((diffwalk-sort nil)
+        (diffwalk-collapse-dirs nil))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "z.el" :added 1)
+                                      (:file "src/c.el" :added 9)
+                                      (:file "a.el" :added 5))
+                                    "/tmp/wt"))
+                   '("z.el" ("src" "c.el") "a.el")))))
+
+(ert-deftest diffwalk-test-build-orders-by-the-criteria-it-is-given ()
+  "The order is `diffwalk-sort', so naming the name first is name order."
+  (let ((diffwalk-sort '(name))
+        (diffwalk-collapse-dirs nil))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "z.el" :added 40)
+                                      (:file "a.el" :added 1))
+                                    "/tmp/wt"))
+                   '("a.el" "z.el")))))
+
+(ert-deftest diffwalk-test-build-sinks-a-binary-when-told-to ()
+  "`binary-last' ships unused, and says what a binary already does."
+  (let ((diffwalk-sort '(binary-last churn name)))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "logo.png" :binary t)
+                                      (:file "a.el" :added 1))
+                                    "/tmp/wt"))
+                   '("a.el" "logo.png")))))
+
+(ert-deftest diffwalk-test-build-takes-a-criterion-of-its-caller-s-own ()
+  "A consumer orders by anything a node carries, without a fork."
+  (let* ((diffwalk-sort '(deleted-first name))
+         (diffwalk-sort-criteria
+          (cons (cons 'deleted-first
+                      (lambda (a b)
+                        (- (if (equal (plist-get a :status) "D") 0 1)
+                           (if (equal (plist-get b :status) "D") 0 1))))
+                diffwalk-sort-criteria)))
+    (should (equal (diffwalk-test--shape
+                    (diffwalk-build '((:file "kept.el" :status "M" :added 40)
+                                      (:file "gone.el" :status "D" :deleted 1))
+                                    "/tmp/wt"))
+                   '("gone.el" "kept.el")))))
+
+(ert-deftest diffwalk-test-build-signals-on-a-criterion-it-does-not-know ()
+  "A typo in the option is loud, not a level that silently does nothing."
+  (let ((diffwalk-sort '(hotness)))
+    (should-error (diffwalk-build '((:file "a.el") (:file "b.el")) "/tmp/wt")
+                  :type 'error)))
 
 (ert-deftest diffwalk-test-build-gives-a-file-its-absolute-path ()
   "The node is visited by path, so it is the real file, not the git one."

@@ -50,6 +50,27 @@ Nil draws `nix', `pkgs' and `emacs' as three, the way a file tree does."
   :type 'boolean
   :group 'diffwalk)
 
+(defcustom diffwalk-sort '(churn files-first name)
+  "The criteria a node's siblings are ordered by, most significant first.
+Each is a key of `diffwalk-sort-criteria', and the one after it decides what
+the one before left tied.  Nil leaves every level in the order the diff
+wrote it."
+  :type '(repeat symbol)
+  :group 'diffwalk)
+
+(defcustom diffwalk-sort-criteria
+  '((churn . diffwalk-sort-by-churn)
+    (files-first . diffwalk-sort-files-first)
+    (name . diffwalk-sort-by-name)
+    (binary-last . diffwalk-sort-binary-last))
+  "What each key of `diffwalk-sort' orders by.
+A comparator is called with two nodes and returns a negative number to put
+the first above the second, a positive number to put it below, and zero to
+leave them to the next criterion.  Add to this to order by anything a node
+carries."
+  :type '(alist :key-type symbol :value-type function)
+  :group 'diffwalk)
+
 ;;;; Utilities
 
 (defun diffwalk--oref (object slot)
@@ -339,17 +360,76 @@ section."
      (diffwalk-diff-changes buffer (cdr group) (car group)))
    (diffwalk-group-sections buffer)))
 
-;;;; Folding the paths into a tree
+;;;; Ordering a node's siblings
+
+(defun diffwalk-churn (node)
+  "Return the lines NODE changed, counting what nothing counts as nothing.
+A directory's is its whole subtree's, which `diffwalk--roll-up' has summed
+by the time anything is ordered."
+  (+ (or (plist-get node :added) 0)
+     (or (plist-get node :deleted) 0)))
+
+(defun diffwalk-sort-by-churn (a b)
+  "Order A and B by the lines they changed, the most first."
+  (- (diffwalk-churn b) (diffwalk-churn a)))
+
+(defun diffwalk-sort-files-first (a b)
+  "Order A above B where A is a file and B a directory.
+What churn leaves tied: five lines in one file is a denser change than five
+files touched once, so the file is the one to read first."
+  (- (if (plist-get a :dir) 1 0)
+     (if (plist-get b :dir) 1 0)))
+
+(defun diffwalk-sort-by-name (a b)
+  "Order A and B by name, as `string-lessp' does - so by character code."
+  (let ((a-name (plist-get a :name))
+        (b-name (plist-get b :name)))
+    (cond ((string-lessp a-name b-name) -1)
+          ((string-lessp b-name a-name) 1)
+          (t 0))))
+
+(defun diffwalk-sort-binary-last (a b)
+  "Order a binary file below anything git could count the lines of.
+Not in `diffwalk-sort' by default: a binary already sinks, having no lines
+to its name, and this is for saying it is meant to."
+  (- (if (plist-get a :binary) 1 0)
+     (if (plist-get b :binary) 1 0)))
+
+(defun diffwalk--compare (a b)
+  "Return how A and B order under `diffwalk-sort'.
+The first criterion that does not call them tied decides.  One that
+`diffwalk-sort-criteria' does not name is an error, rather than a level that
+silently keeps diff order."
+  (let ((criteria diffwalk-sort)
+        (order 0))
+    (while (and criteria (zerop order))
+      (let* ((key (car criteria))
+             (compare (cdr (assq key diffwalk-sort-criteria))))
+        (unless compare
+          (error "Unknown `diffwalk-sort' criterion: %s" key))
+        (setq order (funcall compare a b)
+              criteria (cdr criteria))))
+    order))
 
 (defun diffwalk--sort (nodes)
-  "Return NODES with the directories first, each group by name."
-  (sort nodes
-        (lambda (a b)
-          (let ((a-dir (plist-get a :dir))
-                (b-dir (plist-get b :dir)))
-            (if (eq (not a-dir) (not b-dir))
-                (string-lessp (plist-get a :name) (plist-get b :name))
-              (and a-dir t))))))
+  "Return NODES ordered by `diffwalk-sort'.
+`sort' is stable, so what every criterion calls tied stays in the order the
+diff wrote it - and so an empty `diffwalk-sort' is that order."
+  (sort nodes (lambda (a b) (< (diffwalk--compare a b) 0))))
+
+(defun diffwalk--sort-tree (nodes)
+  "Return NODES ordered, and every directory's children under them too.
+The last pass a tree is built by, not part of folding it: a directory is
+ordered by counts `diffwalk--roll-up' has to have summed first."
+  (mapcar
+   (lambda (node)
+     (if (plist-get node :dir)
+         (plist-put (copy-sequence node) :children
+                    (diffwalk--sort-tree (plist-get node :children)))
+       node))
+   (diffwalk--sort nodes)))
+
+;;;; Folding the paths into a tree
 
 (defun diffwalk--nodes (entries dir)
   "Return the nodes DIR holds for ENTRIES.
@@ -372,7 +452,7 @@ so a group is never mixed."
                                    path))
                 (append (list :name name :path path :dir nil) (cdr (car members))))
               nodes)))
-    (diffwalk--sort nodes)))
+    (nreverse nodes)))
 
 (defun diffwalk--collapse (nodes)
   "Return NODES with each chain of single-child directories folded into one.
@@ -419,14 +499,17 @@ be read - adds nothing, the way it adds nothing to the totals."
    nodes))
 
 (defun diffwalk--build-flat (files root)
-  "Return the tree ROOT's FILES fold into, as a list of top-level nodes."
-  (diffwalk--roll-up
-   (diffwalk--collapse
-    (diffwalk--nodes
-     (mapcar (lambda (file)
-               (cons (split-string (plist-get file :file) "/" t) file))
-             files)
-     root))))
+  "Return the tree ROOT's FILES fold into, as a list of top-level nodes.
+Ordered last, by `diffwalk-sort', which a directory's counts have to be
+rolled up before."
+  (diffwalk--sort-tree
+   (diffwalk--roll-up
+    (diffwalk--collapse
+     (diffwalk--nodes
+      (mapcar (lambda (file)
+                (cons (split-string (plist-get file :file) "/" t) file))
+              files)
+      root)))))
 
 (defun diffwalk--tag-group (nodes group)
   "Return NODES with GROUP on every one of them, at every depth.

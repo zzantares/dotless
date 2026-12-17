@@ -123,10 +123,32 @@ is another call.
 `diffwalk-changes` is handed the revision as given. A caller that resolves a
 merge base resolves it first - nitpick does, for its trailing `...`.
 
-`diffwalk-collapse-dirs` is the one option: a chain of single-child directories
-is one node, or is not.
+`diffwalk-collapse-dirs` is one option: a chain of single-child directories is
+one node, or is not.
+
+`diffwalk-sort` is the other, and is the order a node's siblings are drawn in -
+criteria, most significant first, each deciding what the one before it left
+tied. It ships `(churn files-first name)`: the lines changed with the most
+first, then a file above the directory it ties with, then the name. So the
+hottest line of a level is its top one, and a 40-line file outranks a directory
+of twenty one-line changes.
+
+Only siblings are ever compared, so this reorders a directory's contents and
+never scatters it: what is under `src/` stays under `src/`.
+
+A directory is ordered by the counts of its whole subtree, which is also what it
+draws. A binary file has no counts, so it sinks - `binary-last` is there to say
+so on purpose. And a lockfile is genuinely the hottest file in any diff that
+touches it, which this will put at the top and does not pretend not to.
+
+Nil orders by nothing and leaves every level in the order the diff wrote it.
 
 ## Extending it
+
+`diffwalk-sort-criteria` is what the keys of `diffwalk-sort` mean. A comparator
+takes two nodes and returns a negative number, a positive one, or zero to leave
+them to the next criterion; adding one orders by anything a node carries, and
+`diffwalk-churn` is the count the default reads.
 
 `diffwalk-label-function` is what draws a line, and
 `diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`
