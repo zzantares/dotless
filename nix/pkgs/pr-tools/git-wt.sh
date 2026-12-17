@@ -141,9 +141,10 @@ cmd_start() {
 	# non-interactively (e.g. from an agent). Enter it later with your switcher.
 	# wezterm cannot be switched from outside (see mux.sh), so say how to get in:
 	# under tmux the session is yours to attach, under wezterm you pick it.
-	local mux_rc
-	mux_ensure_session "$session" "$dest"
-	mux_rc=$?
+	# `|| mux_rc=$?', not a bare call: 1 (session exists) and 2 (no backend)
+	# are results, and errexit would abort the command that captured them.
+	local mux_rc=0
+	mux_ensure_session "$session" "$dest" || mux_rc=$?
 	case $mux_rc in
 		0) echo "git wt: created $(mux_backend) session $session" >&2 ;;
 		1) echo "git wt: reusing session $session" >&2 ;;

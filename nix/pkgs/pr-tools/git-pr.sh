@@ -542,8 +542,11 @@ session="$(basename "$worktree_root")/$slug"
 # Create the session (idempotently) and, on first creation, launch a Claude
 # PR-review prompt in it. Assumes a multiplexer is running (guarded by caller).
 ensure_session() {
-	mux_ensure_session "$session" "$dest"
-	case $? in
+	# `|| rc=$?', not a bare call: 1 (session exists) and 2 (no backend) are
+	# results, and errexit would abort the command that captured them.
+	local rc=0
+	mux_ensure_session "$session" "$dest" || rc=$?
+	case $rc in
 		1)
 			echo "git pr: reusing session $session" >&2
 			return
