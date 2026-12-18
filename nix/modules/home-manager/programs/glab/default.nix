@@ -8,6 +8,11 @@
 # glab-tui is gh-dash for GitLab (and GitHub): it shells out to `glab` or `gh`
 # depending on the remote, so only the CLI for the host you use needs auth.
 #
+# A self-managed instance is named by GITLAB_HOST, which belongs in the
+# consumer's `home.sessionVariables` beside any other host variable - glab
+# uses a git remote only once it knows the host, and refuses a repository
+# whose remote names a different one. The project still comes from the remote.
+#
 # Colemak navigation, the same permutation as gh-dash, tea-dash, diffnav and
 # the editors: h = up, k = down, j = left/out, l = right/in. Since 0.9.5 a
 # `[keybindings.<table>]` entry REPLACES the action's default keys rather than
@@ -48,21 +53,6 @@ in
         glab-tui approves, merges and comments, which `read_api` cannot do.
       '';
     };
-
-    host = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "gitlab.haskell.org";
-      description = ''
-        The GitLab instance to work against, exported as GITLAB_HOST. Null
-        leaves glab on gitlab.com.
-
-        A self-managed instance has to be named: glab uses a git remote only
-        once it knows the host, and refuses a repository whose remote does not
-        match this one rather than querying the wrong instance. The project
-        still comes from the remote.
-      '';
-    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -72,10 +62,6 @@ in
       pkgs.glab
       pkgs.glab-tui
     ];
-
-    # Not a secret, so it travels as an ordinary session variable rather than
-    # through the sops template the token uses.
-    home.sessionVariables = lib.mkIf (cfg.host != null) { GITLAB_HOST = cfg.host; };
 
     xdg.configFile."glab-tui/config.toml".source = tomlFormat.generate "glab-tui-config.toml" {
       keybindings = {
