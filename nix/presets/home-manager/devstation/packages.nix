@@ -34,10 +34,6 @@
       # guess between two bin/git-pr.
       (lib.hiPrio pr-tools)
       tree-sitter
-      # glab-tui is gh-dash for GitLab and GitHub; it calls out to whichever of
-      # these two the remote names, so both travel with it.
-      glab
-      glab-tui
       tea-dash
       tealdeer
       # lowPrio: the emulator bundles its own qemu-img, which collides with the

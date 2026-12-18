@@ -39,6 +39,16 @@ let
 in
 {
   options.dotless.programs.glab = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Install glab and glab-tui, and authenticate them from the
+        `gitlab_auth_token` secret. The token needs GitLab's `api` scope:
+        glab-tui approves, merges and comments, which `read_api` cannot do.
+      '';
+    };
+
     host = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -53,83 +63,63 @@ in
         still comes from the remote.
       '';
     };
-
-    tokenSecret = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      example = "gitlab_auth_token";
-      description = ''
-        Name of the sops secret holding the API token, exported as
-        GITLAB_TOKEN. The token needs GitLab's `api` scope: glab-tui approves,
-        merges and comments, which `read_api` cannot do.
-
-        Null declares no secret. Naming one that the profile's secrets.yaml
-        does not hold fails activation, so add the key before switching.
-      '';
-    };
   };
 
-  config = lib.mkMerge [
-    {
-      # Not a secret, so it travels as an ordinary session variable rather
-      # than through the sops template the token uses.
-      home.sessionVariables = lib.mkIf (cfg.host != null) { GITLAB_HOST = cfg.host; };
+  config = lib.mkIf cfg.enable {
+    # glab is what authenticates; glab-tui drives it and `gh`, picking the one
+    # the remote names.
+    home.packages = [
+      pkgs.glab
+      pkgs.glab-tui
+    ];
 
-      xdg.configFile."glab-tui/config.toml".source = tomlFormat.generate "glab-tui-config.toml" {
-        keybindings = {
-          # Tabs are the horizontal axis; the vertical one belongs to the list.
-          # `scroll_*` move the detail pane, so they take the shifted motions.
-          global = {
-            prev_tab = left;
-            next_tab = right;
-            scroll_up = [ "H" ];
-            scroll_down = [ "K" ];
-          };
+    # Not a secret, so it travels as an ordinary session variable rather than
+    # through the sops template the token uses.
+    home.sessionVariables = lib.mkIf (cfg.host != null) { GITLAB_HOST = cfg.host; };
 
-          list = {
-            previous_row = up;
-            next_row = down;
-          };
+    xdg.configFile."glab-tui/config.toml".source = tomlFormat.generate "glab-tui-config.toml" {
+      keybindings = {
+        # Tabs are the horizontal axis; the vertical one belongs to the list.
+        # `scroll_*` move the detail pane, so they take the shifted motions.
+        global = {
+          prev_tab = left;
+          next_tab = right;
+          scroll_up = [ "H" ];
+          scroll_down = [ "K" ];
+        };
 
-          # `focus_files` collapses a directory then leaves for the tree, and
-          # `focus_diff` expands then enters the diff: left/out and right/in, the
-          # same pair as everywhere else.
-          diff = {
-            previous_line = up;
-            next_line = down;
-            focus_files = left;
-            focus_diff = right;
-            page_up = [ "H" ];
-            page_down = [ "K" ];
-            # Default `d`. `s` is the layout toggle in diffnav and diffview, and
-            # is bound to nothing in this context.
-            toggle_side_by_side = [ "s" ];
-          };
+        list = {
+          previous_row = up;
+          next_row = down;
+        };
 
-          selector = {
-            previous = up;
-            next = down;
-          };
+        # `focus_files` collapses a directory then leaves for the tree, and
+        # `focus_diff` expands then enters the diff: left/out and right/in, the
+        # same pair as everywhere else.
+        diff = {
+          previous_line = up;
+          next_line = down;
+          focus_files = left;
+          focus_diff = right;
+          page_up = [ "H" ];
+          page_down = [ "K" ];
+          # Default `d`. `s` is the layout toggle in diffnav and diffview, and
+          # is bound to nothing in this context.
+          toggle_side_by_side = [ "s" ];
+        };
 
-          dialog = {
-            previous_field = up;
-            next_field = down;
-            previous_button = left;
-            next_button = right;
-          };
+        selector = {
+          previous = up;
+          next = down;
+        };
+
+        dialog = {
+          previous_field = up;
+          next_field = down;
+          previous_button = left;
+          next_button = right;
         };
       };
-    }
-
-    # The token is this module's to declare: the secret and the export travel
-    # with what needs them, rather than in a list every consumer inherits.
-    # `sops.templates.env.content` is `types.lines`, so this appends to the
-    # devstation preset's exports instead of replacing them.
-    (lib.mkIf (cfg.tokenSecret != null) {
-      sops.secrets.${cfg.tokenSecret} = { };
-      sops.templates.env.content = ''
-        export GITLAB_TOKEN="${config.sops.placeholder.${cfg.tokenSecret}}"; # glab, glab-tui
-      '';
-    })
-  ];
+    };
+  };
 }
