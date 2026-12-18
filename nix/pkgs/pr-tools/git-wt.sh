@@ -24,10 +24,11 @@
 # spells the branch; the session / Doom workspace are named <repo>/<branch>.
 # `finish` and `path` still accept nested names, for worktrees `git pr` made.
 #
-# The session is a tmux session or a wezterm workspace, whichever you are running
-# (see mux.sh). Side effects degrade gracefully: session steps are skipped when
-# neither is up, and Emacs steps are a no-op unless a Doom daemon is already
-# running (they never start one - run `git pr` to start it on demand).
+# The session is a tmux session, a herdr workspace or a wezterm workspace,
+# whichever you are running (see mux.sh). Side effects degrade gracefully:
+# session steps are skipped when none is up, and Emacs steps are a no-op unless
+# a Doom daemon is already running (they never start one - run `git pr` to start
+# it on demand).
 
 # The worktree/mux/emacs library, in the store. DOTLESS_SH_LIB is exported by
 # the wrapper, not the copy the zsh module installs under ~/.local/lib/sh, so
@@ -173,11 +174,11 @@ cmd_start() {
 		git branch --set-upstream-to="origin/$main" "$branch" 2>/dev/null || true
 	fi
 
-	# Background session in the worktree - a detached tmux session or a hidden
-	# wezterm workspace. Never steals focus, so it is safe to run
-	# non-interactively (e.g. from an agent). Enter it later with your switcher.
-	# wezterm cannot be switched from outside (see mux.sh), so say how to get in:
-	# under tmux the session is yours to attach, under wezterm you pick it.
+	# Background session in the worktree - a detached tmux session, an unfocused
+	# herdr workspace or a hidden wezterm workspace. Never steals focus, so it is
+	# safe to run non-interactively (e.g. from an agent). Enter it later with your
+	# switcher. wezterm alone cannot be switched from outside (see mux.sh), so it
+	# is the one backend that has to say how to get in.
 	# `|| mux_rc=$?', not a bare call: 1 (session exists) and 2 (no backend)
 	# are results, and errexit would abort the command that captured them.
 	local mux_rc=0

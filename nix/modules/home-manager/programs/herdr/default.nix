@@ -50,12 +50,67 @@ let
       fi
     '';
   };
+
+  # `git wt start' for herdr, on prefix+shift+G - herdr's own slot for a new
+  # worktree, with the implementation swapped. herdr's own new_worktree is
+  # unbound below: it files worktrees under worktrees.directory/<repo>/<branch>,
+  # never the <owner>/<repo>/<branch> siblings of the bare clone this setup
+  # uses, and it creates no session and no projectile project.
+  herdr-wt = pkgs.writeShellApplication {
+    name = "herdr-wt";
+    runtimeInputs = [
+      pkgs.herdr
+      pkgs.jq
+      pkgs.git
+      pkgs.pr-tools.git-wt
+    ];
+    text = ''
+      # This runs from a herdr keybinding, so the session `git wt start' makes
+      # belongs in herdr. Stated rather than probed: mux_backend reads $TMUX and
+      # $WEZTERM_PANE first, and both leak into a server herdr started from one.
+      export DOTLESS_WT_BACKEND=herdr
+
+      # A popup inherits herdr's cwd, not the focused pane's, so ask which repo
+      # the key was pressed in rather than trusting $PWD.
+      cwd=$(herdr pane current |
+        jq -r '.result.pane.foreground_cwd // .result.pane.cwd // empty')
+      cd "''${cwd:-$PWD}" || exit 1
+
+      # A popup closes the moment this exits, so a failure has to hold the
+      # window open or the message is never read.
+      fail() {
+        printf '%s\n' "$1" >&2
+        printf 'press enter to close ' >&2
+        read -r _
+        exit 1
+      }
+
+      git rev-parse --git-dir >/dev/null 2>&1 || fail "not inside a git repository"
+
+      printf 'new branch: '
+      read -r branch
+      [ -n "$branch" ] || exit 0
+
+      dest=$(git wt start "$branch") || fail "git wt start failed"
+
+      # git wt leaves the workspace unfocused, the way a detached tmux session
+      # is. Land on it by the path it was rooted at, so this does not have to
+      # re-derive the session name the shell library owns (see wt_session).
+      id=$(herdr pane list |
+        jq -r --arg d "$dest" \
+          'first(.result.panes[] | select(.cwd == $d) | .workspace_id) // empty')
+      [ -n "$id" ] && herdr workspace focus "$id" >/dev/null
+    '';
+  };
 in
 {
   # Brings the `dotless.appearance` options this module sets.
   imports = [ ./../../appearance ];
 
-  home.packages = [ herdr-t ];
+  home.packages = [
+    herdr-t
+    herdr-wt
+  ];
 
   programs.herdr = {
     enable = lib.mkDefault true;
@@ -174,10 +229,20 @@ in
           "prefix+o"
         ];
         new_workspace = "prefix+shift+n";
-        rename_workspace = [
-          "prefix+shift+w"
-          "prefix+$"
-        ];
+        # tmux renames a session with prefix+$ and nothing else; prefix+W was a
+        # wezterm-only alias, and there it opens a worktree (LEADER W in
+        # config/wezterm/wezterm.lua), which is what it does here now.
+        rename_workspace = "prefix+$";
+        # wezterm's LEADER W. herdr's own picker lists every git worktree of the
+        # repo, including the siblings `git wt start' made, and marks the ones
+        # already open - so this needs no script.
+        open_worktree = "prefix+shift+w";
+        # herdr's own creator ignores this setup's layout; prefix+shift+G runs
+        # `git wt start' through herdr-wt instead (see keys.command below).
+        new_worktree = "";
+        # Teardown stays with `git wt finish', which also checks the branch
+        # merged, kills the session and drops the projectile project.
+        remove_worktree = "";
         close_workspace = "prefix+shift+d";
         previous_workspace = "prefix+(";
         next_workspace = "prefix+)";
@@ -211,6 +276,14 @@ in
             description = "workspaces and zoxide directories";
             width = "80%";
             height = "60%";
+          }
+          {
+            key = "prefix+shift+g";
+            type = "popup";
+            command = lib.getExe herdr-wt;
+            description = "new worktree (git wt start)";
+            width = "60%";
+            height = "30%";
           }
         ];
       };

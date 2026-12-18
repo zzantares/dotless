@@ -17,6 +17,7 @@
   doom-terminal = import ./doom-terminal.nix { inherit inputs self pkgs; };
   ghostty-keybinds = import ./ghostty-keybinds.nix { inherit inputs self pkgs; };
   herdr-colemak = import ./herdr-colemak.nix { inherit inputs self pkgs; };
+  herdr-keys = import ./herdr-keys.nix { inherit inputs self pkgs; };
   sesh-config = import ./sesh-config.nix { inherit inputs self pkgs; };
   smoke-home = import ./smoke-home.nix { inherit inputs self pkgs; };
   smoke-nixos = import ./smoke-nixos.nix { inherit inputs self system; };

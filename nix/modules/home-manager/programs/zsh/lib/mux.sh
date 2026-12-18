@@ -4,8 +4,9 @@
 #
 #   source "$HOME/.local/lib/sh/mux.sh"   # git half: ./worktree.sh
 #
-# A "session" is a tmux session or a wezterm workspace. Which one a call lands on
-# is decided per invocation by mux_backend, so both work side by side.
+# A "session" is a tmux session, a herdr workspace or a wezterm workspace. Which
+# one a call lands on is decided per invocation by mux_backend, so all three work
+# side by side.
 #
 # Asymmetric on purpose: create and switch reach only the backend you are sitting
 # in, because you cannot open or enter a multiplexer you are not running. Find and
@@ -17,18 +18,22 @@
 [[ -n "${_DOTLESS_MUX_SH:-}" ]] && return 0
 _DOTLESS_MUX_SH=1
 
-# tmux|wezterm|none. DOTLESS_WT_BACKEND overrides the probe.
-# tmux is probed first: tmux inside wezterm sets both variables, and the innermost
-# multiplexer owns the session you are in.
+# tmux|herdr|wezterm|none. DOTLESS_WT_BACKEND overrides the probe.
+# Probed innermost first, because the multiplexer you are sitting in owns the
+# session: tmux inside herdr inside wezterm sets all three variables. The one
+# ambiguity is herdr launched from tmux, which also sets both - rare enough
+# (herdr replaces tmux, it does not layer on it) to leave to the override.
 mux_backend() {
 	case "${DOTLESS_WT_BACKEND:-auto}" in
-		tmux | wezterm | none)
+		tmux | herdr | wezterm | none)
 			echo "$DOTLESS_WT_BACKEND"
 			return 0
 			;;
 	esac
 	if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
 		echo tmux
+	elif [[ "${HERDR_ENV:-}" = 1 ]] && command -v herdr >/dev/null 2>&1; then
+		echo herdr
 	elif [[ -n "${WEZTERM_PANE:-}" ]] && command -v wezterm >/dev/null 2>&1; then
 		echo wezterm
 	else
@@ -42,6 +47,10 @@ mux_backend() {
 # go through this wrapper, never bare `wezterm cli`.
 _wez_cli() { wezterm cli --no-auto-start "$@"; }
 
+# herdr needs no such guard, but gets a wrapper too so the noise suppression is
+# in one place.
+_herdr_cli() { herdr "$@" 2>/dev/null; }
+
 # Whether a mux server is up, without starting one.
 _mux_wez_server_up() { _wez_cli list >/dev/null 2>&1; }
 
@@ -50,6 +59,8 @@ _mux_wez_server_up() { _wez_cli list >/dev/null 2>&1; }
 _mux_reachable() {
 	case "$1" in
 		tmux) command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1 ;;
+		# No herdr command starts a server, so this probes without creating.
+		herdr) command -v herdr >/dev/null 2>&1 && _herdr_cli workspace list >/dev/null ;;
 		# Must not auto-start: probing with a plain `wezterm cli` CREATES the backend
 		# it is asking about, orphaning a headless server on every fan-out from tmux.
 		wezterm) command -v wezterm >/dev/null 2>&1 && _mux_wez_server_up ;;
@@ -90,6 +101,84 @@ _mux_tmux_new_window() {
 _mux_tmux_send() { tmux send-keys -t "$1" "$2" Enter; }
 
 _mux_tmux_current() { tmux display-message -p '#S' 2>/dev/null; }
+
+# --------------------------------------------------------------- herdr backend
+#
+# One socket API behind every call. Each prints a JSON envelope and exits
+# non-zero when the server is down, so reachability needs no parsing - and
+# nothing here starts a server, unlike `wezterm cli`.
+
+# Workspace id labelled <name>, or empty. herdr addresses workspaces by id while
+# git-wt names them, so every call below resolves one into the other.
+_mux_herdr_id() {
+	_herdr_cli workspace list |
+		jq -r --arg l "$1" '.result.workspaces[]? | select(.label == $l) | .workspace_id' 2>/dev/null |
+		head -1
+}
+
+_mux_herdr_has() { [[ -n "$(_mux_herdr_id "$1")" ]]; }
+
+# --no-focus is the detached session: created, listed, not switched to.
+_mux_herdr_ensure() {
+	local ws=$1 dir=$2
+	_mux_reachable herdr || return 2
+	_mux_herdr_has "$ws" && return 1
+	_herdr_cli workspace create --cwd "$dir" --label "$ws" --no-focus >/dev/null && return 0 || return 2
+}
+
+_mux_herdr_switch() {
+	local id
+	id="$(_mux_herdr_id "$1")"
+	[[ -n "$id" ]] || return 1
+	_herdr_cli workspace focus "$id" >/dev/null
+}
+
+_mux_herdr_kill() {
+	local id
+	id="$(_mux_herdr_id "$1")"
+	[[ -n "$id" ]] || return 1
+	_herdr_cli workspace close "$id" >/dev/null
+}
+
+# A tab in <ws>, then the command in the pane it opened: `tab create' takes a
+# label and a cwd but no command, and `pane run' is send-text plus Enter.
+_mux_herdr_new_window() {
+	local ws=$1 dir=$2 title=$3 id pane
+	shift 3
+	id="$(_mux_herdr_id "$ws")"
+	[[ -n "$id" ]] || return 1
+	pane="$(_herdr_cli tab create --workspace "$id" --cwd "$dir" --label "$title" --no-focus |
+		jq -r '.result.root_pane.pane_id // empty' 2>/dev/null)"
+	[[ -n "$pane" ]] || return 1
+	_herdr_cli pane run "$pane" "$*" >/dev/null
+}
+
+# First pane of <ws>, the analog of tmux addressing a session by name.
+_mux_herdr_first_pane() {
+	local id=$1
+	_herdr_cli pane list |
+		jq -r --arg w "$id" '.result.panes[]? | select(.workspace_id == $w) | .pane_id' 2>/dev/null |
+		head -1
+}
+
+_mux_herdr_send() {
+	local id pane
+	id="$(_mux_herdr_id "$1")"
+	[[ -n "$id" ]] || return 1
+	pane="$(_mux_herdr_first_pane "$id")"
+	[[ -n "$pane" ]] || return 1
+	_herdr_cli pane run "$pane" "$2" >/dev/null
+}
+
+# Focus-relative, as tmux's '#S' is client-relative.
+_mux_herdr_current() {
+	local id
+	id="$(_herdr_cli pane current | jq -r '.result.pane.workspace_id // empty' 2>/dev/null)"
+	[[ -n "$id" ]] || return 1
+	_herdr_cli workspace list |
+		jq -r --arg w "$id" '.result.workspaces[]? | select(.workspace_id == $w) | .label' 2>/dev/null |
+		head -1
+}
 
 # ------------------------------------------------------------- wezterm backend
 
@@ -162,6 +251,7 @@ _mux_wez_current() {
 mux_ensure_session() {
 	case "$(mux_backend)" in
 		tmux) _mux_tmux_ensure "$1" "$2" ;;
+		herdr) _mux_herdr_ensure "$1" "$2" ;;
 		wezterm) _mux_wez_ensure "$1" "$2" ;;
 		*) return 2 ;;
 	esac
@@ -171,6 +261,7 @@ mux_ensure_session() {
 mux_switch() {
 	case "$(mux_backend)" in
 		tmux) _mux_tmux_switch "$1" ;;
+		herdr) _mux_herdr_switch "$1" ;;
 		wezterm) _mux_wez_switch "$1" ;;
 		*) return 1 ;;
 	esac
@@ -180,6 +271,7 @@ mux_switch() {
 mux_new_window() {
 	case "$(mux_backend)" in
 		tmux) _mux_tmux_new_window "$@" ;;
+		herdr) _mux_herdr_new_window "$@" ;;
 		wezterm) _mux_wez_new_window "$@" ;;
 		*) return 1 ;;
 	esac
@@ -189,6 +281,7 @@ mux_new_window() {
 mux_send() {
 	case "$(mux_backend)" in
 		tmux) _mux_tmux_send "$1" "$2" ;;
+		herdr) _mux_herdr_send "$1" "$2" ;;
 		wezterm) _mux_wez_send "$1" "$2" ;;
 		*) return 1 ;;
 	esac
@@ -198,6 +291,7 @@ mux_send() {
 mux_current_session() {
 	case "$(mux_backend)" in
 		tmux) _mux_tmux_current ;;
+		herdr) _mux_herdr_current ;;
 		wezterm) _mux_wez_current ;;
 		*) return 1 ;;
 	esac
@@ -209,6 +303,7 @@ mux_current_session() {
 mux_find() {
 	local name=$1
 	_mux_reachable tmux && _mux_tmux_has "$name" && echo tmux
+	_mux_reachable herdr && _mux_herdr_has "$name" && echo herdr
 	_mux_reachable wezterm && _mux_wez_has "$name" && echo wezterm
 	return 0
 }
@@ -218,6 +313,7 @@ mux_find() {
 mux_kill() {
 	local name=$1 killed=1
 	if _mux_reachable tmux && _mux_tmux_kill "$name"; then killed=0; fi
+	if _mux_reachable herdr && _mux_herdr_kill "$name"; then killed=0; fi
 	if _mux_reachable wezterm && _mux_wez_kill "$name"; then killed=0; fi
 	return $killed
 }
