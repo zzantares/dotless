@@ -45,7 +45,7 @@ in
     ./../../../modules/home-manager/programs/doom
     ./../../../modules/home-manager/programs/nvim
     ./../../../modules/home-manager/programs/fourmolu
-    ./../../../modules/home-manager/programs/glab-tui
+    ./../../../modules/home-manager/programs/glab
     ./../../../modules/home-manager/programs/claude-code
     ./../../../modules/home-manager/programs/opencode
     ./../../../modules/home-manager/programs/codex
