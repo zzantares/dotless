@@ -31,6 +31,10 @@ rec {
     # back and applies them. Both drive the `nit` CLI (nix/pkgs/nit), which every
     # preset that enables an agent also installs.
     nit = ./skills/nit;
+    # Settles the review comments `nitpick-rebase' in Emacs could not re-anchor
+    # by arithmetic: whether a comment on rewritten lines was addressed, or
+    # still stands somewhere. Paired with the nitpick emacs package.
+    nitpick-rebase = ./skills/nitpick-rebase;
     ousterhout = ./skills/ousterhout;
     # ASD-STE100 Simplified Technical English, from the pinned SimpleEnglish input.
     simple-english = "${inputs.simple-english}/skills/simple-english";

@@ -133,10 +133,11 @@ in
     emacs:
     (prev.emacsPackagesFor emacs).overrideScope (
       efinal: eprev: {
-        # `gh' is passed from the top-level set: the emacs scope has its own
-        # `gh' (an elisp library), which is not the GitHub CLI we shell out to.
+        # `gh' and `git' are passed from the top-level set: the emacs scope has
+        # its own of each (elisp libraries), and neither is the command line
+        # tool we shell out to.
         nitpick = efinal.callPackage ./../pkgs/emacs/nitpick {
-          inherit (final) gh;
+          inherit (final) gh git;
           inherit (final.pr-tools) git-pr;
         };
 

@@ -2,6 +2,7 @@
   lib,
   trivialBuild,
   gh,
+  git,
   git-pr,
   diffwalk,
 }:
@@ -19,18 +20,28 @@ trivialBuild {
   # The file list, the parsing and the folding live in diffwalk.
   packageRequires = [ diffwalk ];
 
-  # `gh' must be the GitHub CLI from the top-level package set: the emacs scope
-  # this is called from also has a `gh' (an elisp API library), and callPackage
-  # picks that one unless the caller passes it explicitly. Fail loudly if so.
+  # `gh' and `git' must be the command line tools from the top-level package
+  # set: the emacs scope this is called from has an elisp `gh' and an elisp
+  # `git' of its own, and callPackage picks those unless the caller passes them
+  # explicitly. Fail loudly if so.
   postPatch = ''
     test -x ${lib.getExe' gh "gh"}
+    test -x ${lib.getExe' git "git"}
     substituteInPlace nitpick.el \
       --replace-fail '(defcustom nitpick-gh-executable "gh"' \
                      '(defcustom nitpick-gh-executable "${lib.getExe' gh "gh"}"'
     substituteInPlace nitpick-pr.el \
       --replace-fail '(defcustom nitpick-pr-git-pr-executable "git-pr"' \
                      '(defcustom nitpick-pr-git-pr-executable "${lib.getExe' git-pr "git-pr"}"'
+    substituteInPlace nitpick-drift.el \
+      --replace-fail '(defcustom nitpick-drift-git-executable "git"' \
+                     '(defcustom nitpick-drift-git-executable "${lib.getExe' git "git"}"'
   '';
+
+  # `nitpick-drift' is line arithmetic over real history, so its tests script a
+  # repository instead of stubbing one: run against a fake git they would only
+  # be testing the fake.
+  nativeCheckInputs = [ git ];
 
   # trivialBuild byte-compiles and installs the top-level *.el only, so the
   # suite under test/ is available to run but never ships.

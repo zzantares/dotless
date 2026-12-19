@@ -571,7 +571,11 @@ what you last read."
 ;;;###autoload
 (defun nitpick-refresh ()
   "Resync the worktree and diff-hl to the pull request's latest head.
-Reports stale drafts of a GitHub pending review as it goes."
+Reports stale drafts of a GitHub pending review as it goes.
+
+This is the worktree's half, and is run from it.  An Org review's own half is
+`nitpick-rebase', run from the document: the two start in different places and
+do different things, so neither stands in for the other."
   (interactive)
   (nitpick-gh-refresh))
 

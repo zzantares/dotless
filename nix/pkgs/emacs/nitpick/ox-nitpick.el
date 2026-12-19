@@ -29,8 +29,10 @@
 (require 'org-element)
 (require 'subr-x)
 
-;; Required where it is used: a preview has no business loading a forge client.
+;; Required where they are used: a preview has no business loading a forge
+;; client, and nothing but a submit needs the drift check.
 (declare-function nitpick-forge-submit "nitpick-forge" (review))
+(declare-function nitpick-drift-check "nitpick-drift" (&optional noerror))
 
 (defgroup nitpick-export nil
   "Posting an Org review document to a forge."
@@ -122,6 +124,7 @@ anything else is part of the review's own summary body."
     (let* ((info (org-export-get-environment 'nitpick))
            (tree (org-element-parse-buffer))
            (comments nil)
+           (skipped 0)
            (summary nil))
       (org-element-map tree 'headline
         (lambda (headline)
@@ -129,12 +132,18 @@ anything else is part of the review's own summary body."
           ;; the reviewer's own structure inside one.
           (when (= 1 (org-element-property :level headline))
             (let ((comment (nitpick-export--comment headline)))
-              (if comment
-                  (push comment comments)
-                (let ((prose (nitpick-export--prose headline)))
-                  (when (and prose (not (string-empty-p prose)))
-                    (push prose summary))))))))
-      (list (cons 'host (plist-get info :nitpick-host))
+              (cond
+               ;; Marked addressed by `nitpick-rebase': the author has already
+               ;; dealt with it, so posting it would be noise - and its anchor
+               ;; is on lines that no longer exist anyway.
+               ((and comment (equal (alist-get 'drift comment) "addressed"))
+                (setq skipped (1+ skipped)))
+               (comment (push comment comments))
+               (t (let ((prose (nitpick-export--prose headline)))
+                    (when (and prose (not (string-empty-p prose)))
+                      (push prose summary)))))))))
+      (list (cons 'skipped skipped)
+            (cons 'host (plist-get info :nitpick-host))
             (cons 'repo (plist-get info :nitpick-repo))
             (cons 'pr (plist-get info :nitpick-pr))
             (cons 'base (plist-get info :nitpick-base))
@@ -165,8 +174,11 @@ anything else is part of the review's own summary body."
                   (alist-get 'verdict review)
                   (or (alist-get 'head review) "?")
                   (or (alist-get 'base review) "?")))
-  (let ((comments (alist-get 'comments review)))
-    (insert (format "%d comment(s)\n" (length comments)))
+  (let ((comments (alist-get 'comments review))
+        (skipped (or (alist-get 'skipped review) 0)))
+    (insert (format "%d comment(s)%s\n" (length comments)
+                    (if (> skipped 0)
+                        (format ", %d skipped as addressed" skipped) "")))
     (let ((summary (alist-get 'summary review)))
       (unless (string-empty-p summary)
         (insert "\n--- summary body ---\n" summary "\n")))
@@ -258,6 +270,9 @@ Delete that line to post it again on purpose."
       (user-error "Already submitted %s; delete the #+NITPICK_SUBMITTED: line to repost"
                   already)))
   (require 'nitpick-forge)
+  (require 'nitpick-drift)
+  ;; Before the confirmation, so a stale review is stopped rather than offered.
+  (nitpick-drift-check)
   (let ((review (nitpick-export--check (nitpick-export-review))))
     (nitpick-export--confirm review)
     (let ((url (nitpick-forge-submit review)))

@@ -28,10 +28,12 @@ to, so switching the default takes nothing away.
 | `nitpick-list` | Show the drafts so far - the Org document, or the pending review's |
 | `nitpick-submit` | Publish the drafts with COMMENT / APPROVE / REQUEST_CHANGES |
 | `nitpick-refresh` | Resync the worktree to the PR head after the author pushes |
+| `nitpick-rebase` | Re-anchor the Org review on that head - the document's half of it |
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
 | `nitpick-export-submit` | Publish the review document to the forge it names (`C-c C-e n s`) |
+| `nitpick-drift-check` | Report how much of the review no longer matches that head |
 | `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
 | `nitpick-gh-list` | List that pending review's drafts, flagging outdated ones |
 | `nitpick-gh-submit` | Publish that pending review |
@@ -241,6 +243,53 @@ cannot republish it. Delete that line to post again on purpose.
 
 Submitting always asks first. A published review is not something a forge lets
 you take back.
+
+## When the author pushes
+
+A review drafted offline goes stale: the lines each comment was anchored on have
+moved, or stopped existing. `nitpick-rebase` sorts that out, on a worktree you
+have already fetched to the new head.
+
+Most of it is arithmetic:
+
+- `git diff --name-status -M` follows a rename. Taken over the **whole tree** on
+  purpose - limiting the pathspec to the old name hides the destination from
+  rename detection, and git then reports the rename as a plain delete.
+- `git blame --reverse <old>..<new> -L <s>,<e>` maps a range forward. It also
+  answers the question that matters: it names the commit each line *last existed
+  in*, so a line that comes back as anything but the new head is one the author
+  has since rewritten or removed.
+
+A comment whose lines all survived, and still sit in one run, is re-anchored
+exactly - heading, properties and `NITPICK_COMMIT` - and the document is
+re-pinned. Anything else is left exactly where it is and marked
+`:NITPICK_DRIFT: stale`.
+
+That is deliberate. Whether a comment on a line the author rewrote has been
+*addressed*, or still stands against the new code, is a question about what the
+comment says, not about line numbers. Guessing a line there would put a comment
+on the wrong code, which is worse than leaving it stale.
+
+The paired **`nitpick-rebase` agent skill** settles that residue - it ships
+through `agentic/knowledge.nix`, so every harness here has it. It reads each
+stale comment against the new diff and either re-pins it to lines it has read,
+marks it `addressed`, or leaves it stale saying why. The `src` block is what it
+searches by when the author force-pushed and the old commit is unreachable.
+
+Three states, and what each means to a submit:
+
+| `NITPICK_DRIFT` | Submitting |
+| --- | --- |
+| absent | Posted |
+| `addressed` | Skipped, and counted in the preview - the author already dealt with it |
+| `stale` | Refused, until it is re-pinned or the marker is cleared by hand |
+
+`nitpick-drift-check` runs from the submit action, not only on demand: a stale
+anchor is either refused by the forge or, worse, accepted against the wrong
+lines.
+
+The worktree is remembered in the document as `#+NITPICK_WORKTREE:` once named,
+since a review document names a repository and not a checkout of it.
 
 ## The diff navigator
 

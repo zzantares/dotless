@@ -18,6 +18,7 @@
 (require 'nitpick-org)
 (require 'ox-nitpick)
 (require 'nitpick-forge)
+(require 'nitpick-drift)
 
 ;;;; Stub helper
 
@@ -4211,6 +4212,191 @@ behind."
 (ert-deftest nitpick-test-forge-gitea-is-the-driver-for-a-forgejo-host ()
   (should (eq (nitpick-forge-driver "codeberg.org") #'nitpick-forge-gitea-submit))
   (should (eq (nitpick-forge-driver "git.gutimore.net") #'nitpick-forge-gitea-submit)))
+
+
+;;;; Drift: re-anchoring after the author pushes
+
+(defmacro nitpick-test--with-repo (&rest body)
+  "Run BODY with `root', `old' and `new' bound to a scripted two-commit repo.
+Real git, because what is under test is line arithmetic over real history: a
+stubbed git would only be testing the stub.
+
+Between OLD and NEW: shifted.txt gains two lines above an untouched range,
+rewritten.txt has its second line rewritten, moved.txt becomes renamed.txt,
+and gone.txt is deleted."
+  (declare (indent 0))
+  `(let* ((root (make-temp-file "nitpick-repo" t))
+          (git (lambda (&rest args)
+                 (let ((default-directory root))
+                   (apply #'call-process nitpick-drift-git-executable
+                          nil nil nil args))))
+          (write (lambda (name text)
+                   (with-temp-file (expand-file-name name root) (insert text))))
+          old new)
+     (unwind-protect
+         (progn
+           (funcall git "init" "-q" ".")
+           (funcall git "config" "user.email" "t@example")
+           (funcall git "config" "user.name" "t")
+           (funcall write "shifted.txt" "a\nb\nc\nd\ne\n")
+           (funcall write "rewritten.txt" "keep\nrewrite-me\n")
+           (funcall write "moved.txt" "stable\n")
+           (funcall write "gone.txt" "doomed\n")
+           (funcall git "add" ".")
+           (funcall git "commit" "-qm" "one")
+           (setq old (nitpick-drift--head root))
+           (funcall write "shifted.txt" "x\ny\na\nb\nc\nd\ne\n")
+           (funcall write "rewritten.txt" "keep\nREWRITTEN\n")
+           (funcall git "mv" "moved.txt" "renamed.txt")
+           (funcall git "rm" "-q" "gone.txt")
+           (funcall git "commit" "-qam" "two")
+           (setq new (nitpick-drift--head root))
+           ,@body)
+       (delete-directory root t))))
+
+(ert-deftest nitpick-test-drift-reads-renames-over-the-whole-tree ()
+  "A pathspec hides the destination, and git then calls a rename a delete."
+  (nitpick-test--with-repo
+    (let ((renames (nitpick-drift--renames root old new)))
+      (should (equal (assoc "moved.txt" renames) '("moved.txt" . "renamed.txt")))
+      (should (equal (assoc "gone.txt" renames) '("gone.txt")))
+      ;; a file that only changed did not move
+      (should-not (assoc "shifted.txt" renames)))))
+
+(ert-deftest nitpick-test-drift-looks-a-path-up-in-the-renames ()
+  "No entry means unmoved; an entry with no destination means deleted."
+  (let ((renames '(("moved.txt" . "renamed.txt") ("gone.txt"))))
+    (should (equal (nitpick-drift--renamed renames "moved.txt") "renamed.txt"))
+    (should-not (nitpick-drift--renamed renames "gone.txt"))
+    (should (equal (nitpick-drift--renamed renames "other.txt") "other.txt"))))
+
+(ert-deftest nitpick-test-drift-maps-a-range-forward ()
+  "Two lines inserted above lines 3-4 put them at 5-6."
+  (nitpick-test--with-repo
+    (let ((mapped (nitpick-drift--blame root old new "shifted.txt" 3 4)))
+      (should (equal (mapcar #'car mapped) '(3 4)))
+      (should (equal (mapcar #'cadr mapped) '(5 6)))
+      ;; both lines still exist at NEW, which is what blame names here
+      (should (seq-every-p (lambda (m) (equal (nth 2 m) new)) mapped)))))
+
+(ert-deftest nitpick-test-drift-remaps-lines-that-only-moved ()
+  (nitpick-test--with-repo
+    (let ((remapped (nitpick-drift--remap
+                     root old new
+                     '((path . "shifted.txt") (line . 4) (start-line . 3)
+                       (side . "RIGHT"))
+                     (nitpick-drift--renames root old new))))
+      (should (equal (alist-get 'path remapped) "shifted.txt"))
+      (should (equal (alist-get 'start-line remapped) 5))
+      (should (equal (alist-get 'line remapped) 6))
+      ;; anything else about the comment is carried through untouched
+      (should (equal (alist-get 'side remapped) "RIGHT")))))
+
+(ert-deftest nitpick-test-drift-follows-a-rename ()
+  (nitpick-test--with-repo
+    (let ((remapped (nitpick-drift--remap
+                     root old new
+                     '((path . "moved.txt") (line . 1) (start-line) (side . "RIGHT"))
+                     (nitpick-drift--renames root old new))))
+      (should (equal (alist-get 'path remapped) "renamed.txt"))
+      (should (equal (alist-get 'line remapped) 1))
+      ;; a single line stays a single line, not a one-long range
+      (should-not (alist-get 'start-line remapped)))))
+
+(ert-deftest nitpick-test-drift-leaves-judgement-alone ()
+  "A rewritten line and a deleted file are questions about what the comment
+says, not about line numbers, so neither is remapped."
+  (nitpick-test--with-repo
+    (let ((renames (nitpick-drift--renames root old new)))
+      (should-not (nitpick-drift--remap
+                   root old new
+                   '((path . "rewritten.txt") (line . 2) (start-line) (side . "RIGHT"))
+                   renames))
+      (should-not (nitpick-drift--remap
+                   root old new
+                   '((path . "gone.txt") (line . 1) (start-line) (side . "RIGHT"))
+                   renames)))))
+
+(defun nitpick-test--review-document (root old)
+  "Return a review document of ROOT anchored at OLD, as text."
+  (concat "#+TITLE: Review of o/r#1\n#+NITPICK_HOST: github.com\n"
+          "#+NITPICK_REPO: o/r\n#+NITPICK_PR: 1\n#+NITPICK_BASE: main\n"
+          (format "#+NITPICK_HEAD: %s\n" old)
+          (format "#+NITPICK_WORKTREE: %s\n" root)
+          "#+NITPICK_VERDICT: COMMENT\n\n"
+          "* shifted.txt:3-4\n:PROPERTIES:\n:NITPICK_PATH: shifted.txt\n"
+          ":NITPICK_START_LINE: 3\n:NITPICK_LINE: 4\n:NITPICK_SIDE: RIGHT\n"
+          (format ":NITPICK_COMMIT: %s\n:END:\n\nMoved.\n\n" old)
+          "* rewritten.txt:2\n:PROPERTIES:\n:NITPICK_PATH: rewritten.txt\n"
+          ":NITPICK_LINE: 2\n:NITPICK_SIDE: RIGHT\n"
+          (format ":NITPICK_COMMIT: %s\n:END:\n\nRewritten.\n" old)))
+
+(ert-deftest nitpick-test-drift-rebase-rewrites-the-document ()
+  "What moved is re-anchored and re-pinned; what did not is marked stale."
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root)))
+      (with-temp-file file (insert (nitpick-test--review-document root old)))
+      (find-file file)
+      (unwind-protect
+          (progn
+            (nitpick-rebase)
+            (let ((text (buffer-string)))
+              (should (string-match-p (format "#\\+NITPICK_HEAD: %s" new) text))
+              (should (string-match-p "^\\* shifted\\.txt:5-6$" text))
+              ;; the stale one keeps the anchor and the commit it was written on
+              (should (string-match-p "^\\* rewritten\\.txt:2$" text))
+              (should (string-match-p ":NITPICK_DRIFT: +stale" text))
+              (should (string-match-p (format ":NITPICK_COMMIT: +%s" old) text))))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-drift-rebase-says-when-there-is-nothing-to-do ()
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root)))
+      (with-temp-file file (insert (nitpick-test--review-document root new)))
+      (find-file file)
+      (unwind-protect (should-error (nitpick-rebase) :type 'user-error)
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-drift-check-counts-what-is-stale ()
+  (nitpick-test--in-review
+    (should (equal (alist-get 'stale (nitpick-drift-check t)) 0))
+    (goto-char (point-min))
+    (search-forward ":NITPICK_COMMIT:")
+    (end-of-line)
+    (insert "\n:NITPICK_DRIFT: stale")
+    (should (equal (alist-get 'stale (nitpick-drift-check t)) 1))
+    (should-error (nitpick-drift-check) :type 'user-error)))
+
+(ert-deftest nitpick-test-drift-check-does-not-block-on-an-addressed-comment ()
+  "`addressed' is a note on a finished review; only `stale' is unfinished."
+  (nitpick-test--in-review
+    (goto-char (point-min))
+    (search-forward ":NITPICK_COMMIT:")
+    (end-of-line)
+    (insert "\n:NITPICK_DRIFT: addressed")
+    (should (equal (alist-get 'stale (nitpick-drift-check t)) 0))
+    (should (nitpick-drift-check))))
+
+(ert-deftest nitpick-test-export-skips-a-comment-already-addressed ()
+  "Its anchor is on lines that no longer exist, and the point is moot."
+  (nitpick-test--in-review
+    (goto-char (point-min))
+    (search-forward ":NITPICK_COMMIT:")
+    (end-of-line)
+    (insert "\n:NITPICK_DRIFT: addressed")
+    (let ((review (nitpick-export-review)))
+      (should (null (alist-get 'comments review)))
+      (should (equal (alist-get 'skipped review) 1))
+      ;; and the summary is still a reason to post at all
+      (should (equal (alist-get 'summary review) "Two things to fix.")))))
+
+(ert-deftest nitpick-test-drift-check-needs-a-head-to-compare-against ()
+  (with-temp-buffer
+    (insert "#+TITLE: no head\n")
+    (org-mode)
+    (should-error (nitpick-drift-check t) :type 'user-error)))
 
 
 (provide 'nitpick-test)

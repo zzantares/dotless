@@ -21,8 +21,12 @@
   (after! evil-collection-magit (+dotless-nitpick-bind-visit-keys))
 
   ;; Where a draft goes by default: an Org document, offline, any forge.
-  ;; `parts/org.el' is what puts it in the capture menu.
+  ;; `parts/org.el' is what puts it in the capture menu, and requires
+  ;; `ox-nitpick' for the `C-c C-e n' that posts one.
   (require 'nitpick-org nil t)
+  ;; `nitpick-rebase' after the author pushes; the submit path requires it
+  ;; itself, for the stale check it will not post without.
+  (require 'nitpick-drift nil t)
 
   ;; the changed-file pane; a second feature, and nix ships no autoloads
   (when (require 'nitpick-tree nil t)
