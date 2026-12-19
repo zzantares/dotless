@@ -43,6 +43,12 @@ in
     install -m644 "${config.xdg.configHome}/fzf/colors-$mode" ${lib.escapeShellArg "${config.xdg.configHome}/fzf/colors-active"}
   '';
 
+  # oh-my-zsh guards its zcompdump zcompile with a lock directory. A shell
+  # killed mid-compile orphans it, and zrecompile is then skipped forever.
+  home.activation.zshCompdumpLock = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run rm -rf ${config.xdg.configHome}/zsh/.zcompdump*.lock
+  '';
+
   home.shellAliases = {
     gs = "git status";
     gis = "command gs"; # git-spice was renamed to `gs` but I want `gs` to mean status

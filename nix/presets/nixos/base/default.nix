@@ -26,7 +26,13 @@
     keys = profile.sshKeys;
   };
 
-  programs.zsh.enable = true;
+  programs.zsh = {
+    enable = true;
+    # oh-my-zsh runs its own compinit, and /etc/zshrc's fires before the
+    # home-manager fpath entries exist, so the global one is both wasted and
+    # blind to the plugin completions.
+    enableGlobalCompInit = false;
+  };
   users.defaultUserShell = pkgs.zsh;
 
   environment.systemPackages = with pkgs; [

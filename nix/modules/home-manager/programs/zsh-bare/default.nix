@@ -9,6 +9,12 @@
 # TODO this module is basically a copy to the `zsh` one we need to trim down the duplication
 
 {
+  # oh-my-zsh guards its zcompdump zcompile with a lock directory. A shell
+  # killed mid-compile orphans it, and zrecompile is then skipped forever.
+  home.activation.zshCompdumpLock = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run rm -rf ${config.xdg.configHome}/zsh/.zcompdump*.lock
+  '';
+
   home.shellAliases = {
     l = "ls -lah";
     la = "ls -lAh";

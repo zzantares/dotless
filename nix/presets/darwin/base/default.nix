@@ -24,7 +24,11 @@
     shell = pkgs.zsh;
   };
 
-  programs.zsh.enable = true;
+  programs.zsh = {
+    enable = true;
+    # See the NixOS base preset: oh-my-zsh already calls compinit.
+    enableGlobalCompInit = false;
+  };
 
   environment.systemPackages = with pkgs; [
     dnsutils

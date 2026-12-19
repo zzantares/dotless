@@ -1,6 +1,9 @@
 { lib, pkgs, ... }:
 
 let
+  batpipeBin = "${pkgs.bat-extras.batpipe}/bin/batpipe";
+  batmanBin = "${pkgs.bat-extras.batman}/bin/batman";
+
   catppuccinFlavor = name: {
     file = "themes/${name}.tmTheme";
     src = pkgs.fetchFromGitHub {
@@ -23,19 +26,21 @@ let
 
 in
 {
+  # `batpipe` and `batman --export-env` only print these assignments, and each
+  # call forks ~33 processes. Set them directly instead of per shell.
   home.sessionVariables = {
     PAGER = lib.mkDefault "bat";
-    MANPAGER = lib.mkDefault "batman";
+    MANPAGER = lib.mkDefault "env BATMAN_IS_BEING_MANPAGER=yes ${batmanBin}";
+    MANROFFOPT = lib.mkDefault "-c";
+    LESSOPEN = "|${batpipeBin} %s";
+    LESS = lib.mkDefault "-R";
+    BATPIPE = "color";
   };
 
   home.shellAliases = {
     cat = "bat --paging=never";
     man = "batman";
   };
-
-  programs.zsh.initContent = lib.mkAfter ''
-    eval "$(${pkgs.bat-extras.batpipe}/bin/batpipe)"
-  '';
 
   # Bat replaces cat
   programs.bat = {

@@ -31,10 +31,6 @@ if [[ -z "$INSIDE_EMACS" ]]; then
     export FZF_TMUX=1
 fi
 
-# Reconfigure batman as the MANPAGER
-eval "$(batpipe)"
-eval "$(batman --export-env)"
-
 [[ -f "${HOME}/.ghcup/env" ]] && source "${HOME}/.ghcup/env" # ghcup-env
 
 
