@@ -58,6 +58,14 @@ in
         args = knowledge.forgejo.args;
       };
 
+      # The `nit` skill writes outside the workspace, and Codex' default
+      # workspace-write sandbox denies that - every tip would cost an approval
+      # prompt. writable_roots is additive to the cwd, so this grants the org
+      # directory and nothing else. Track NITS_FILE if that default moves.
+      sandbox_workspace_write.writable_roots = [
+        "${config.home.homeDirectory}/Documents/org"
+      ];
+
       tui = {
         # Inline, never the alternate screen: terminal scrollback survives, so
         # tmux copy mode scrolls the conversation. Same call as Claude Code's
