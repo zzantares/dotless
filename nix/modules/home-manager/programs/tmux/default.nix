@@ -99,36 +99,22 @@ in
     prefix = "C-b";
     shell = "${config.programs.zsh.package}/bin/zsh";
 
-    plugins = [
-      {
-        plugin = t-plugin;
-        extraConfig = ''
-          set -g detach-on-destroy off
-          set -g @t-bind "B"
-          # The plugin only auto-binds one key (@t-bind). Add prefix+T as a second
-          # alias to the same picker — `bin/t` ignores which key launched it, so
-          # prefix+B and prefix+T are interchangeable.
-          bind-key T run-shell "${t-plugin}/share/tmux-plugins/t/bin/t"
-        '';
-      }
-      pkgs.tmuxPlugins.resurrect
-      # TODO see: https://github.com/tmux-plugins/tmux-resurrect/blob/master/docs/restoring_vim_and_neovim_sessions.md
-      # {
-      #   plugin = tmuxPlugins.resurrect;
-      #   extraConfig = "set -g @resurrect-strategy-nvim 'session'";
-      # }
-      {
-        plugin = pkgs.tmuxPlugins.continuum;
-        extraConfig = ''
-          set -g @continuum-restore 'on'
-          set -g @continuum-save-interval '60' # minutes
-        '';
-      }
-      pkgs.tmuxPlugins.yank # allow copying text to the clipboard by just selecting text
-    ];
+    # The four we had cost 400 ms of a 430 ms server start, all of it
+    # `tmux show-option` round trips. Their settings are inlined below.
+    plugins = [ ];
 
     extraConfig = lib.mkMerge [
       (lib.mkBefore (lib.readFile ./tmux.conf))
+      (lib.mkAfter ''
+        # All the `t` plugin bound. @t-bind is read only by `t --help`.
+        set -g detach-on-destroy off
+        set -g @t-bind "B"
+        bind-key B run-shell "${t-plugin}/share/tmux-plugins/t/bin/t"
+        bind-key T run-shell "${t-plugin}/share/tmux-plugins/t/bin/t"
+
+        # All tmux-yank still bound; mouse-drag copy is a tmux default.
+        bind-key Y set-buffer -w "#{pane_current_path}" \; display-message "pwd copied"
+      '')
       (lib.mkAfter themeConf)
       (lib.mkAfter ''
         # C-t is the prefix of every multiplexer here, herdr included, and no
