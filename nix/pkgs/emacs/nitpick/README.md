@@ -218,6 +218,21 @@ The commit the threads land on is the **forge's** head, not the
 author has pushed, and a line outside the current diff is then refused by the
 forge rather than quietly moved by us. Re-anchoring is `nitpick-rebase`'s job.
 
+Forgejo, Gitea and Codeberg share one API, and its create-review endpoint takes
+the batch the same way, so they share a driver. Three differences from GitHub
+worth knowing:
+
+- The verdict is spelled `APPROVED` there, not `APPROVE`. The driver translates.
+- A comment is anchored by `new_position` on the pull request's side or
+  `old_position` on the base's, the other being zero. There is no range in that
+  API, so **a range comment is posted on the line it ends at**.
+- The token is `$FORGEJO_ACCESS_TOKEN`, or an `auth-source` entry for the host -
+  the environment first, since that is how the token already reaches scripts
+  here.
+
+Anything the API does not call success is an error carrying what it said. A
+rejected review is never reported as a published one.
+
 ### Posting twice
 
 Submitting writes `#+NITPICK_SUBMITTED:` into the preamble, with the time and

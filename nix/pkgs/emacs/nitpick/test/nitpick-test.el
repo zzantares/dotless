@@ -4107,5 +4107,111 @@ behind."
     (should-error (nitpick-export-submit t) :type 'user-error)))
 
 
+;;;; Forgejo and Gitea
+
+(ert-deftest nitpick-test-forge-gitea-names-the-verdicts-gitea-uses ()
+  "Gitea agrees with GitHub on two of the three and calls the other APPROVED."
+  (should (equal (nitpick-forge-gitea--event "APPROVE") "APPROVED"))
+  (should (equal (nitpick-forge-gitea--event "COMMENT") "COMMENT"))
+  (should (equal (nitpick-forge-gitea--event "REQUEST_CHANGES") "REQUEST_CHANGES"))
+  (should-error (nitpick-forge-gitea--event "LGTM") :type 'user-error))
+
+(ert-deftest nitpick-test-forge-gitea-anchors-a-comment-on-one-side ()
+  "Gitea has a position per side, and zero is how it is told to ignore one."
+  (let ((new (nitpick-forge-gitea--comment
+              '((path . "a.go") (body . "b") (line . 12) (side . "RIGHT")))))
+    (should (equal (alist-get 'new_position new) 12))
+    (should (equal (alist-get 'old_position new) 0)))
+  (let ((old (nitpick-forge-gitea--comment
+              '((path . "a.go") (body . "b") (line . 4) (side . "LEFT")))))
+    (should (equal (alist-get 'old_position old) 4))
+    (should (equal (alist-get 'new_position old) 0))))
+
+(ert-deftest nitpick-test-forge-gitea-takes-the-token-from-the-environment ()
+  (nitpick-test--with-stubs
+      ((getenv (lambda (name)
+                 (and (equal name "FORGEJO_ACCESS_TOKEN") "tok-abc"))))
+    (should (equal (nitpick-forge-gitea--token "git.gutimore.net") "tok-abc"))))
+
+(ert-deftest nitpick-test-forge-gitea-falls-back-to-auth-source ()
+  "A token in ~/.authinfo.gpg is the Emacs-native place to keep one."
+  (nitpick-test--with-stubs
+      ((getenv (lambda (&rest _) nil))
+       (auth-source-search (lambda (&rest _) (list (list :secret (lambda () "tok-xyz"))))))
+    (should (equal (nitpick-forge-gitea--token "git.gutimore.net") "tok-xyz"))))
+
+(ert-deftest nitpick-test-forge-gitea-says-so-when-there-is-no-token ()
+  (nitpick-test--with-stubs
+      ((getenv (lambda (&rest _) nil))
+       (auth-source-search (lambda (&rest _) nil)))
+    (should-error (nitpick-forge-gitea--token "git.gutimore.net") :type 'user-error)))
+
+(ert-deftest nitpick-test-forge-gitea-posts-the-batch-to-the-review-endpoint ()
+  (let (sent)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitea--request
+          (lambda (url _token payload)
+            (setq sent (list url payload))
+            '((html_url . "https://forge.test/o/r/pulls/9#issuecomment-3")))))
+      (let ((url (nitpick-forge-gitea-submit
+                  '((host . "git.gutimore.net") (repo . "gutimore/dotless")
+                    (pr . "9") (verdict . "APPROVE") (summary . "Nice.")
+                    (comments . (((path . "a.go") (line . 12) (start-line . 10)
+                                  (side . "RIGHT") (body . "c"))))))))
+        (should (equal url "https://forge.test/o/r/pulls/9#issuecomment-3")))
+      (should (equal (nth 0 sent)
+                     "https://git.gutimore.net/api/v1/repos/gutimore/dotless/pulls/9/reviews"))
+      (let ((payload (nth 1 sent)))
+        (should (equal (alist-get 'event payload) "APPROVED"))
+        (should (equal (alist-get 'body payload) "Nice."))
+        ;; a vector for the same reason GitHub's threads are one
+        (should (vectorp (alist-get 'comments payload)))))))
+
+(ert-deftest nitpick-test-forge-gitea-omits-an-empty-summary ()
+  (let (payload)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitea--request
+          (lambda (_url _token p) (setq payload p) '((html_url . "u")))))
+      (nitpick-forge-gitea-submit
+       '((host . "h") (repo . "o/r") (pr . "9") (verdict . "COMMENT")
+         (summary . "") (comments . (((path . "a") (line . 1) (side . "RIGHT")
+                                      (body . "b"))))))
+      (should-not (assq 'body payload)))))
+
+(defun nitpick-test--http (status body)
+  "Return a `url-retrieve-synchronously' stub answering STATUS and BODY."
+  (lambda (&rest _)
+    (let ((buffer (generate-new-buffer " *nitpick-test-http*")))
+      (with-current-buffer buffer
+        (insert (format "HTTP/1.1 %d Something\nContent-Type: application/json\n\n%s"
+                        status body))
+        (goto-char (point-min))
+        (search-forward "\n\n")
+        (setq-local url-http-end-of-headers (- (point) 1)))
+      buffer)))
+
+(ert-deftest nitpick-test-forge-gitea-parses-a-successful-answer ()
+  (nitpick-test--with-stubs
+      ((url-retrieve-synchronously (nitpick-test--http 200 "{\"html_url\":\"https://u\"}")))
+    (should (equal (alist-get 'html_url
+                              (nitpick-forge-gitea--request "https://x" "tok" '((a . 1))))
+                   "https://u"))))
+
+(ert-deftest nitpick-test-forge-gitea-refuses-to-call-a-rejection-a-review ()
+  "A 404 reported as success would leave you believing you had reviewed."
+  (nitpick-test--with-stubs
+      ((url-retrieve-synchronously
+        (nitpick-test--http 404 "{\"message\":\"pull request not found\"}")))
+    (let ((err (should-error (nitpick-forge-gitea--request "https://x" "tok" '((a . 1))))))
+      (should (string-match-p "404" (error-message-string err)))
+      (should (string-match-p "not found" (error-message-string err))))))
+
+(ert-deftest nitpick-test-forge-gitea-is-the-driver-for-a-forgejo-host ()
+  (should (eq (nitpick-forge-driver "codeberg.org") #'nitpick-forge-gitea-submit))
+  (should (eq (nitpick-forge-driver "git.gutimore.net") #'nitpick-forge-gitea-submit)))
+
+
 (provide 'nitpick-test)
 ;;; nitpick-test.el ends here

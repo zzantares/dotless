@@ -18,8 +18,13 @@
 ;;; Code:
 
 (require 'subr-x)
+(require 'json)
+(require 'url)
+(require 'url-http)
+(require 'auth-source)
 
 (declare-function nitpick--graphql "nitpick" (query variables))
+(defvar url-http-end-of-headers)
 
 (defgroup nitpick-forge nil
   "Posting a review to a forge."
@@ -27,11 +32,16 @@
   :prefix "nitpick-forge-")
 
 (defcustom nitpick-forge-drivers
-  '(("github.com" . nitpick-forge-github-submit))
+  '(("github.com"       . nitpick-forge-github-submit)
+    ("codeberg.org"     . nitpick-forge-gitea-submit)
+    ("git.gutimore.net" . nitpick-forge-gitea-submit))
   "What posts a review, by the host its document names.
 Each entry is (HOST . FUNCTION).  FUNCTION is called with the review alist
 `nitpick-export-review' builds and returns the URL of what it posted, or nil
-when the forge names none."
+when the forge names none.
+
+Every Forgejo and Gitea instance speaks the same API, so adding one is adding
+its host here against `nitpick-forge-gitea-submit'."
   :type '(alist :key-type (string :tag "Host")
                 :value-type (function :tag "Driver"))
   :group 'nitpick-forge)
@@ -118,6 +128,96 @@ between two comments."
          (data (nitpick--graphql q vars)))
     (alist-get 'url (alist-get 'pullRequestReview
                                (alist-get 'addPullRequestReview data)))))
+
+;;;; Forgejo and Gitea
+
+(defcustom nitpick-forge-gitea-token-env "FORGEJO_ACCESS_TOKEN"
+  "Environment variable holding the API token, tried before `auth-source'."
+  :type 'string
+  :group 'nitpick-forge)
+
+(defun nitpick-forge-gitea--token (host)
+  "Return an API token for HOST, or signal that there is none.
+The environment first, because that is how this token is already handed to
+scripts; `auth-source' after it, for a machine line in ~/.authinfo.gpg."
+  (or (let ((env (getenv nitpick-forge-gitea-token-env)))
+        (and env (not (string-empty-p env)) env))
+      (let ((found (car (auth-source-search :host host :max 1 :require '(:secret)))))
+        (when found
+          (let ((secret (plist-get found :secret)))
+            (if (functionp secret) (funcall secret) secret))))
+      (user-error "No API token for %s: set $%s or add it to auth-source"
+                  host nitpick-forge-gitea-token-env)))
+
+(defun nitpick-forge-gitea--event (verdict)
+  "Return VERDICT as the review state Gitea names it.
+It agrees with GitHub on two of the three and calls the other APPROVED."
+  (pcase verdict
+    ("APPROVE" "APPROVED")
+    ((or "COMMENT" "REQUEST_CHANGES") verdict)
+    (_ (user-error "Not a review verdict: %s" verdict))))
+
+(defun nitpick-forge-gitea--comment (comment)
+  "Return COMMENT as a Gitea review comment.
+Gitea anchors a comment on one line per side - `new_position' on the pull
+request's, `old_position' on the base's - and has no range, so a range is
+posted on the line it ends at."
+  (let ((line (alist-get 'line comment))
+        (left (equal (alist-get 'side comment) "LEFT")))
+    `((path . ,(alist-get 'path comment))
+      (body . ,(alist-get 'body comment))
+      (new_position . ,(if left 0 line))
+      (old_position . ,(if left line 0)))))
+
+(defun nitpick-forge-gitea--url (host owner name pr)
+  "Return the create-review endpoint for PR of OWNER/NAME on HOST."
+  (format "https://%s/api/v1/repos/%s/%s/pulls/%s/reviews" host owner name pr))
+
+(defun nitpick-forge-gitea--request (url token payload)
+  "POST PAYLOAD to URL as TOKEN; return the parsed body.
+Signals on any status the API does not call success, with what it said, so a
+rejected review is never reported as a published one."
+  (let* ((url-request-method "POST")
+         (url-request-extra-headers
+          `(("Content-Type" . "application/json")
+            ("Accept" . "application/json")
+            ("Authorization" . ,(concat "token " token))))
+         (url-request-data (encode-coding-string (json-encode payload) 'utf-8))
+         (buffer (url-retrieve-synchronously url t)))
+    (unless buffer (error "No answer from %s" url))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (let ((status (and (re-search-forward "\\`HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
+                             (string-to-number (match-string 1))))
+                (body (buffer-substring-no-properties
+                       (min (1+ (or url-http-end-of-headers (point-min))) (point-max))
+                       (point-max))))
+            (unless (and status (<= 200 status) (< status 300))
+              (error "%s said %s: %s" url (or status "nothing") (string-trim body)))
+            (unless (string-empty-p (string-trim body))
+              (json-parse-string body :object-type 'alist :array-type 'list))))
+      (kill-buffer buffer))))
+
+(defun nitpick-forge-gitea-submit (review)
+  "Post REVIEW to the Forgejo or Gitea instance it names, returning its URL.
+One request: the create-review endpoint takes the whole batch of comments and
+an event, so the review is published as a unit."
+  (nitpick-forge--postable review)
+  (let* ((repo (nitpick-forge--split-repo (alist-get 'repo review)))
+         (host (alist-get 'host review))
+         (url (nitpick-forge-gitea--url host (car repo) (cdr repo)
+                                       (alist-get 'pr review)))
+         (body (or (alist-get 'summary review) ""))
+         (payload
+          `((event . ,(nitpick-forge-gitea--event (alist-get 'verdict review)))
+            (comments . ,(apply #'vector
+                                (mapcar #'nitpick-forge-gitea--comment
+                                        (alist-get 'comments review))))
+            ,@(unless (string-empty-p body) `((body . ,body)))))
+         (answer (nitpick-forge-gitea--request
+                  url (nitpick-forge-gitea--token host) payload)))
+    (alist-get 'html_url answer)))
 
 ;;;; Dispatch
 
