@@ -6,7 +6,6 @@
   (setopt forge-database-file
          (expand-file-name "doom/forge-database.sqlite"
                            (or (getenv "XDG_DATA_HOME") "~/.local/share")))
-  (add-to-list 'forge-alist '("gitlab.haskell.org" "gitlab.haskell.org/api/v4" "gitlab.haskell.org" forge-gitlab-repository))
 
   (defun zz-forge--username (&optional repo)
     "Return my login on REPO's forge, on GitHub when REPO is nil.
