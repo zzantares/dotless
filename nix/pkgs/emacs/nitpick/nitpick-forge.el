@@ -18,12 +18,14 @@
 ;;; Code:
 
 (require 'subr-x)
+(require 'seq)
 (require 'json)
 (require 'url)
 (require 'url-http)
 (require 'auth-source)
 
 (declare-function nitpick--graphql "nitpick" (query variables))
+(declare-function nitpick--gh "nitpick" ())
 (defvar url-http-end-of-headers)
 
 (defgroup nitpick-forge nil
@@ -45,6 +47,43 @@ its host here against `nitpick-forge-gitea-submit'."
   :type '(alist :key-type (string :tag "Host")
                 :value-type (function :tag "Driver"))
   :group 'nitpick-forge)
+
+(defcustom nitpick-forge-pr-finders
+  '(("github.com"       . nitpick-forge-github-find-pr)
+    ("codeberg.org"     . nitpick-forge-gitea-find-pr)
+    ("git.gutimore.net" . nitpick-forge-gitea-find-pr)
+    ("gitlab.com"       . nitpick-forge-gitlab-find-pr))
+  "What finds the pull request for a branch, by host.
+Each entry is (HOST . FUNCTION).  FUNCTION is called with the host, the
+owner/name repository and the branch, and returns the number of the open pull
+request from that branch, or nil.
+
+A host with no finder is not an error: nitpick asks for the number instead,
+which is also what happens when the forge is unreachable."
+  :type '(alist :key-type (string :tag "Host")
+                :value-type (function :tag "Finder"))
+  :group 'nitpick-forge)
+
+(defun nitpick-forge-find-pr (host repo branch)
+  "Return the open pull request of REPO on HOST from BRANCH, or nil.
+Never signals.  Finding the number is a convenience on the way to drafting a
+review, and a forge that cannot be reached must leave drafting possible - so a
+failure here means nitpick asks, rather than that nitpick stops."
+  (let ((finder (alist-get host nitpick-forge-pr-finders nil nil #'equal)))
+    (when (and finder branch (not (string-empty-p branch)))
+      (ignore-errors (funcall finder host repo branch)))))
+
+(defun nitpick-forge--first-number (json key)
+  "Return KEY of the first object in JSON, a list of alists, as a number."
+  (let ((value (alist-get key (car json))))
+    (and (numberp value) value)))
+
+(defun nitpick-forge--cli-json (program &rest args)
+  "Run PROGRAM with ARGS and parse its standard output as JSON, or nil."
+  (with-temp-buffer
+    (when (zerop (apply #'call-process program nil (list t nil) nil args))
+      (goto-char (point-min))
+      (ignore-errors (json-parse-buffer :object-type 'alist :array-type 'list)))))
 
 (defun nitpick-forge-driver (host)
   "Return the driver for HOST, or signal that there is none."
@@ -125,6 +164,16 @@ need not have one: it may have been written against a patch."
     (unless (alist-get 'id pr)
       (user-error "No pull request %s in %s/%s" number owner name))
     (cons (alist-get 'id pr) (alist-get 'headRefOid pr))))
+
+(defun nitpick-forge-github-find-pr (_host repo branch)
+  "Return the open pull request of REPO from BRANCH on github.com, or nil.
+`gh pr list\=' rather than `pr view\=': it takes the repository and the branch as
+arguments, so it answers from anywhere, not only from inside that checkout."
+  (nitpick-forge--first-number
+   (nitpick-forge--cli-json (nitpick--gh) "pr" "list" "--repo" repo
+                            "--head" branch "--state" "open"
+                            "--limit" "1" "--json" "number")
+   'number))
 
 (defun nitpick-forge-github--thread (comment)
   "Return COMMENT as a GitHub draft review thread.
@@ -216,9 +265,13 @@ posted on the line it ends at."
       (new_position . ,(if left 0 line))
       (old_position . ,(if left line 0)))))
 
+(defun nitpick-forge-gitea--repo-url (host owner name)
+  "Return the API endpoint of the OWNER/NAME repository on HOST."
+  (format "https://%s/api/v1/repos/%s/%s" host owner name))
+
 (defun nitpick-forge-gitea--pull-url (host owner name pr)
   "Return the endpoint describing PR of OWNER/NAME on HOST."
-  (format "https://%s/api/v1/repos/%s/%s/pulls/%s" host owner name pr))
+  (format "%s/pulls/%s" (nitpick-forge-gitea--repo-url host owner name) pr))
 
 (defun nitpick-forge-gitea--url (host owner name pr)
   "Return the create-review endpoint for PR of OWNER/NAME on HOST."
@@ -259,6 +312,31 @@ rejected review is never reported as a published one."
             (unless (string-empty-p (string-trim body))
               (json-parse-string body :object-type 'alist :array-type 'list))))
       (kill-buffer buffer))))
+
+(defun nitpick-forge-gitea-find-pr (host repo branch)
+  "Return the open pull request of REPO from BRANCH on HOST, or nil.
+Over the API rather than `tea\=', which is not installed here and would be a
+second way to hold the same token.  The list endpoint has no dependable filter
+by head branch across versions, so the matching is done here."
+  (let* ((parts (nitpick-forge--split-repo repo))
+         (url (format "%s/pulls?state=open&limit=50"
+                      (nitpick-forge-gitea--repo-url host (car parts) (cdr parts))))
+         (answer (nitpick-forge-gitea--request
+                  url (nitpick-forge-gitea--token host) nil "GET")))
+    (seq-some (lambda (pr)
+                (and (equal (alist-get 'ref (alist-get 'head pr)) branch)
+                     (let ((number (alist-get 'number pr)))
+                       (and (numberp number) number))))
+              answer)))
+
+(defun nitpick-forge-gitlab-find-pr (_host repo branch)
+  "Return the open merge request of REPO from BRANCH, or nil.
+GitLab numbers a merge request per project, as `iid\='.  Drafting against
+GitLab works; submitting to it has no driver yet."
+  (nitpick-forge--first-number
+   (nitpick-forge--cli-json "glab" "mr" "list" "--repo" repo
+                            "--source-branch" branch "--output" "json")
+   'iid))
 
 (defun nitpick-forge-gitea-submit (review)
   "Post REVIEW to the Forgejo or Gitea instance it names, returning its URL.

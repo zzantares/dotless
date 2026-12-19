@@ -40,6 +40,8 @@
 (declare-function nitpick--pr-ctx "nitpick" (&optional root))
 (declare-function nitpick--remote "nitpick" ())
 (declare-function nitpick-drift-report "nitpick-drift" ())
+(declare-function nitpick-forge-find-pr "nitpick-forge" (host repo branch))
+(declare-function nitpick-forge-driver "nitpick-forge" (host))
 
 (defgroup nitpick-org nil
   "Pull request reviews kept as Org documents."
@@ -104,12 +106,48 @@ Nil when URL names no repository path, which a bare host does not."
       (when (string-match nitpick-org--remote-re url)
         (cons (match-string 1 url) (match-string 2 url))))))
 
+(defun nitpick-org--slug (branch)
+  "Return BRANCH as one path component, or nil when there is nothing left.
+A branch name carries slashes, and may carry worse: anything outside letters,
+digits, dot, underscore and hyphen becomes a hyphen, runs collapse, and the
+ends are trimmed so no document starts with a dot."
+  (when (and branch (stringp branch))
+    (let* ((slug (replace-regexp-in-string "[^A-Za-z0-9._-]+" "-" branch))
+           (slug (replace-regexp-in-string "-\\{2,\\}" "-" slug))
+           (slug (replace-regexp-in-string "\\`[.-]+\\|[.-]+\\'" "" slug)))
+      (unless (string-empty-p slug) slug))))
+
+(defun nitpick-org-directory-for (ctx)
+  "Return the directory holding the reviews of the repository CTX names."
+  (expand-file-name (format "%s/%s" (alist-get 'host ctx) (alist-get 'repo ctx))
+                    (expand-file-name nitpick-org-directory)))
+
 (defun nitpick-org-file (ctx)
-  "Return the review document naming the pull request CTX."
-  (expand-file-name
-   (format "%s.org" (alist-get 'number ctx))
-   (expand-file-name (format "%s/%s" (alist-get 'host ctx) (alist-get 'repo ctx))
-                     (expand-file-name nitpick-org-directory))))
+  "Return the review document naming the pull request CTX.
+Named <number>-<branch>.org, so the directory reads as something rather than
+as a column of numbers.  Without a branch to name, the number alone."
+  (let ((slug (nitpick-org--slug (alist-get 'branch ctx))))
+    (expand-file-name
+     (if slug
+         (format "%s-%s.org" (alist-get 'number ctx) slug)
+       (format "%s.org" (alist-get 'number ctx)))
+     (nitpick-org-directory-for ctx))))
+
+(defun nitpick-org-existing-file (ctx)
+  "Return the review document already written for the pull request CTX, or nil.
+Found by number, because the number is what identifies a review and the branch
+in the name is only there to read: a branch renamed mid-review must not strand
+the document, or start a second one beside it."
+  (let* ((dir (nitpick-org-directory-for ctx))
+         (number (alist-get 'number ctx))
+         (wanted (nitpick-org-file ctx)))
+    (when (file-directory-p dir)
+      (or (and (file-exists-p wanted) wanted)
+          (car (sort (file-expand-wildcards
+                      (expand-file-name (format "%s-*.org" number) dir))
+                     #'string<))
+          (let ((plain (expand-file-name (format "%s.org" number) dir)))
+            (and (file-exists-p plain) plain))))))
 
 ;;;; Naming the pull request
 
@@ -117,11 +155,27 @@ Nil when URL names no repository path, which a bare host does not."
   "Read a pull request number of REPO from the minibuffer."
   (truncate (read-number (format "Pull request number for %s: " repo))))
 
+(defun nitpick-org--local-branch ()
+  "Return the branch checked out here, or nil on a detached HEAD."
+  (let ((branch (magit-git-string "rev-parse" "--abbrev-ref" "HEAD")))
+    (and branch (not (equal branch "HEAD")) (not (string-empty-p branch)) branch)))
+
+(defvar nitpick-org--warned-hosts nil
+  "Hosts already reported as having no way to submit, this session.")
+
+(defun nitpick-org--warn-unsubmittable (host)
+  "Say once per session when HOST has no driver to submit a review to."
+  (unless (member host nitpick-org--warned-hosts)
+    (push host nitpick-org--warned-hosts)
+    (unless (ignore-errors (nitpick-forge-driver host))
+      (message "nitpick can draft against %s, but cannot submit to it yet" host))))
+
 (defun nitpick-org--pr-context-from-git (root)
   "Return the pull request context for the repository at ROOT.
-The host and repository come from the remote.  The number, base and head come
-from `gh' on github.com when it answers, and are read from git and the
-minibuffer otherwise, which is what keeps this usable offline."
+The host and repository come from the remote.  The number comes from the
+forge, through whichever client answers for that host - `gh\=' for github.com,
+the API for Forgejo and Gitea, `glab\=' for GitLab - and from the minibuffer
+when none of them does, which is what keeps this usable offline."
   (let* ((default-directory root)
          (remote (nitpick--remote))
          (url (or (magit-git-string "remote" "get-url" remote)
@@ -130,11 +184,19 @@ minibuffer otherwise, which is what keeps this usable offline."
                      (user-error "No host and repository in `%s'" url)))
          (host (car parsed))
          (repo (cdr parsed))
+         (branch (nitpick-org--local-branch))
+         ;; github.com answers with the base and the head in the same breath,
+         ;; so it is asked as a whole rather than through the finder.
          (gh (and (equal host "github.com") (ignore-errors (nitpick--pr-ctx root)))))
+    (require 'nitpick-forge)
+    (nitpick-org--warn-unsubmittable host)
     (list (cons 'root root)
           (cons 'host host)
           (cons 'repo repo)
-          (cons 'number (or (alist-get 'number gh) (nitpick-org--read-number repo)))
+          (cons 'number (or (alist-get 'number gh)
+                            (nitpick-forge-find-pr host repo branch)
+                            (nitpick-org--read-number repo)))
+          (cons 'branch (or (alist-get 'branch gh) branch))
           (cons 'base (or (alist-get 'base gh) (magit-main-branch) "main"))
           (cons 'head (or (alist-get 'head gh)
                           (magit-git-string "rev-parse" "HEAD")
@@ -142,7 +204,7 @@ minibuffer otherwise, which is what keeps this usable offline."
 
 (defun nitpick-org-pr-context (&optional root)
   "Return the pull request under review at ROOT.
-Keys: `root', `host', `repo' (owner/name), `number', `base', `head'.
+Keys: `root', `host', `repo' (owner/name), `number', `branch', `base', `head'.
 `nitpick-org-pr-context-functions' is asked first, so a pane that already knows
 the pull request is believed over anything guessed from git."
   (let ((root (or root (magit-toplevel)
@@ -267,7 +329,7 @@ leaves the context to read.  The preamble is `nitpick-org--finalize''s to
 write, not this function's: see there."
   (let* ((ctx (or (org-capture-get :nitpick-pr)
                   (user-error "No pull request: start this capture from nitpick")))
-         (file (nitpick-org-file ctx)))
+         (file (or (nitpick-org-existing-file ctx) (nitpick-org-file ctx))))
     (make-directory (file-name-directory file) t)
     (set-buffer (org-capture-target-buffer file))
     (unless (derived-mode-p 'org-mode) (org-mode))
@@ -326,8 +388,8 @@ Errors when nothing has been drafted for it yet, rather than seeding an empty
 document: there is nothing to read in one."
   (interactive)
   (let* ((ctx (nitpick-org-pr-context))
-         (file (nitpick-org-file ctx)))
-    (unless (file-exists-p file)
+         (file (nitpick-org-existing-file ctx)))
+    (unless file
       (user-error "No review drafted for %s#%s yet"
                   (alist-get 'repo ctx) (alist-get 'number ctx)))
     (find-file file)

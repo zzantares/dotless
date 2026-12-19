@@ -166,9 +166,26 @@ event the review is submitted with.
 
 Which pull request a capture belongs to is asked of
 `nitpick-org-pr-context-functions` first, so a pane that already opened one is
-believed; failing that it comes from the remote's URL, with `gh` filling in the
-number on github.com and the minibuffer asking when it cannot - which is what
-keeps the whole path usable offline and on Forgejo.
+believed. Failing that, the host and repository come from the remote's URL, and
+the number from whichever client answers for that host, per
+`nitpick-forge-pr-finders`:
+
+| Host | How the number is found |
+| --- | --- |
+| github.com | `gh pr view`, or `gh pr list --head` from outside the checkout |
+| Forgejo, Gitea, Codeberg | The API, over the token the driver already holds |
+| gitlab.com | `glab mr list --source-branch`, reading the `iid` |
+
+A host with no finder is not an error, and neither is a forge that cannot be
+reached: nitpick asks for the number instead. Finding it is a convenience on the
+way to drafting, and drafting has to work with the network down.
+
+`tea` is deliberately not used for Forgejo. It is not installed here, and it
+would be a second place holding the token the driver already has.
+
+Drafting against a host nitpick cannot submit to, which is gitlab.com today,
+works and says so once per session rather than letting you find out at submit
+time.
 
 ## Posting a review document
 

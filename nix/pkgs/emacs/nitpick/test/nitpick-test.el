@@ -3566,10 +3566,63 @@ worked out before another buffer is switched to - which is where it lands."
 
 (ert-deftest nitpick-test-org-files-a-review-by-host-repo-and-number ()
   (let ((nitpick-org-directory "/tmp/reviews"))
+    ;; The branch is in the name so the directory reads as something
+    (should (equal (nitpick-org-file '((host . "github.com")
+                                       (repo . "dlvhdr/gh-dash")
+                                       (number . 447)
+                                       (branch . "fix/table-width")))
+                   "/tmp/reviews/github.com/dlvhdr/gh-dash/447-fix-table-width.org"))
+    ;; and the number alone when there is no branch to name
     (should (equal (nitpick-org-file '((host . "github.com")
                                        (repo . "dlvhdr/gh-dash")
                                        (number . 447)))
                    "/tmp/reviews/github.com/dlvhdr/gh-dash/447.org"))))
+
+(ert-deftest nitpick-test-org-makes-a-branch-into-one-path-component ()
+  "A branch carries slashes, and may carry worse."
+  (should (equal (nitpick-org--slug "feature/add-thing") "feature-add-thing"))
+  (should (equal (nitpick-org--slug "fix/a//b") "fix-a-b"))
+  (should (equal (nitpick-org--slug "release-1.2") "release-1.2"))
+  (should (equal (nitpick-org--slug "wip:x") "wip-x"))
+  ;; nothing may start with a dot, or be nothing at all
+  (should (equal (nitpick-org--slug ".hidden") "hidden"))
+  (should-not (nitpick-org--slug "---"))
+  (should-not (nitpick-org--slug ""))
+  (should-not (nitpick-org--slug nil)))
+
+(ert-deftest nitpick-test-org-finds-a-review-by-its-number ()
+  "The number identifies a review; the branch in the name is there to read.
+A head branch renamed mid-review must not strand the document or start a
+second one beside it, and a document written before the name carried a branch
+has to keep working."
+  (let* ((root (make-temp-file "nitpick-names" t))
+         (nitpick-org-directory root)
+         (dir (expand-file-name "h.example/o/r" root)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          ;; nothing written yet
+          (should-not (nitpick-org-existing-file
+                       '((host . "h.example") (repo . "o/r") (number . 42))))
+          (with-temp-file (expand-file-name "42-feature-add-thing.org" dir)
+            (insert "#+NITPICK_PR: 42
+"))
+          (dolist (branch '("feature/add-thing" "feature/renamed" nil))
+            (should (equal (nitpick-org-existing-file
+                            `((host . "h.example") (repo . "o/r")
+                              (number . 42) (branch . ,branch)))
+                           (expand-file-name "42-feature-add-thing.org" dir))))
+          ;; the older spelling, by number alone
+          (with-temp-file (expand-file-name "7.org" dir) (insert "#+NITPICK_PR: 7
+"))
+          (should (equal (nitpick-org-existing-file
+                          '((host . "h.example") (repo . "o/r") (number . 7)
+                            (branch . "whatever")))
+                         (expand-file-name "7.org" dir)))
+          ;; and a number that only prefixes another is not a match
+          (should-not (nitpick-org-existing-file
+                       '((host . "h.example") (repo . "o/r") (number . 4)))))
+      (delete-directory root t))))
 
 (ert-deftest nitpick-test-org-names-a-src-language-from-the-file-name ()
   ;; Emacs maps .go to the `go-ts-mode-maybe' dispatcher, not to a mode
@@ -4672,6 +4725,90 @@ rather than prompting for a checkout to compare against."
          (save-buffer (lambda (&rest _) nil))
          (read-directory-name (lambda (&rest _) (error "must not be asked"))))
       (should (equal (nitpick-export-submit) "https://example/r/1")))))
+
+
+;;;; Finding the pull request for a branch
+
+(ert-deftest nitpick-test-forge-finds-nothing-without-a-branch ()
+  "A detached HEAD names no branch, and a finder asked for one would guess."
+  (nitpick-test--with-stubs
+      ((nitpick-forge-github-find-pr (lambda (&rest _) (error "must not be called"))))
+    (should-not (nitpick-forge-find-pr "github.com" "o/r" nil))
+    (should-not (nitpick-forge-find-pr "github.com" "o/r" ""))))
+
+(ert-deftest nitpick-test-forge-has-no-finder-for-an-unknown-host ()
+  "Not an error: nitpick asks for the number instead."
+  (should-not (nitpick-forge-find-pr "git.example.invalid" "o/r" "main")))
+
+(ert-deftest nitpick-test-forge-swallows-a-finder-that-fails ()
+  "An unreachable forge must leave drafting possible, so this asks instead."
+  (let ((nitpick-forge-pr-finders '(("h.example" . (lambda (&rest _)
+                                                     (error "no network"))))))
+    (should-not (nitpick-forge-find-pr "h.example" "o/r" "main"))))
+
+(defun nitpick-test--cli-stub (json &optional record)
+  "Return a `call-process' stub writing JSON to stdout, exiting zero.
+`nitpick-forge--cli-json' asks for the destination (t nil) - stdout here,
+stderr discarded - so t means this buffer, not a buffer object.  RECORD is
+called with the argument list when given."
+  (lambda (_program _infile destination &rest args)
+    (when record (funcall record args))
+    (let ((out (if (consp destination) (car destination) destination)))
+      (with-current-buffer (if (bufferp out) out (current-buffer))
+        (insert json)))
+    0))
+
+(ert-deftest nitpick-test-forge-github-finds-a-pr-by-repo-and-branch ()
+  "`gh pr list' takes both, so it answers from outside that checkout too."
+  (let (args)
+    (nitpick-test--with-stubs
+        ((nitpick--gh (lambda () "gh"))
+         (call-process (nitpick-test--cli-stub
+                        "[{\"number\":447}]"
+                        (lambda (received) (setq args received)))))
+      (should (equal (nitpick-forge-github-find-pr
+                      "github.com" "dlvhdr/gh-dash" "fix/table")
+                     447))
+      (should (member "--repo" args))
+      (should (member "dlvhdr/gh-dash" args))
+      (should (member "--head" args))
+      (should (member "fix/table" args)))))
+
+(ert-deftest nitpick-test-forge-gitea-finds-a-pr-by-its-head-branch ()
+  "The list endpoint has no dependable head filter, so matching is done here."
+  (let (url)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitea--request
+          (lambda (u _token _payload &optional _method)
+            (setq url u)
+            '(((number . 11) (head . ((ref . "other/branch"))))
+              ((number . 42) (head . ((ref . "feature/add-thing"))))))))
+      (should (equal (nitpick-forge-gitea-find-pr
+                      "git.gutimore.net" "gutimore/dotless" "feature/add-thing")
+                     42))
+      (should (string-prefix-p
+               "https://git.gutimore.net/api/v1/repos/gutimore/dotless/pulls?" url))
+      ;; a branch no open pull request comes from is not a match
+      (should-not (nitpick-forge-gitea-find-pr
+                   "git.gutimore.net" "gutimore/dotless" "nothing/here")))))
+
+(ert-deftest nitpick-test-forge-gitlab-reads-the-iid ()
+  "GitLab numbers a merge request per project, and calls that number `iid'."
+  (let (args)
+    (nitpick-test--with-stubs
+        ((call-process (nitpick-test--cli-stub
+                        "[{\"iid\":77,\"title\":\"x\"}]"
+                        (lambda (received) (setq args received)))))
+      (should (equal (nitpick-forge-gitlab-find-pr "gitlab.com" "g/p" "topic") 77))
+      (should (member "mr" args))
+      (should (member "--source-branch" args))
+      (should (member "topic" args)))))
+
+(ert-deftest nitpick-test-forge-cli-json-answers-nil-on-failure ()
+  (nitpick-test--with-stubs
+      ((call-process (lambda (&rest _) 1)))
+    (should-not (nitpick-forge--cli-json "glab" "mr" "list"))))
 
 
 (provide 'nitpick-test)

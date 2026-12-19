@@ -150,14 +150,15 @@ or a GraphQL `errors' array (gh returns those with a non-zero exit)."
 
 (defun nitpick--pr-ctx (&optional root)
   "Return an alist of PR context for ROOT (default `magit-toplevel').
-Keys: `id' (node id), `number', `base' (base branch), `head' (head SHA).
+Keys: `id' (node id), `number', `base' (base branch), `head' (head SHA) and
+`branch' (the head branch's name).
 Errors if the current branch has no associated open PR."
   (let* ((default-directory (or root (magit-toplevel)
                                 (user-error "Not inside a git repository")))
          (out (generate-new-buffer " *nitpick-pr-view*")))
     (unwind-protect
         (if (/= 0 (call-process (nitpick--gh) nil out nil "pr" "view"
-                                "--json" "id,number,baseRefName,headRefOid"))
+                                "--json" "id,number,baseRefName,headRefOid,headRefName"))
             (error "gh pr view failed (does this branch have an open PR?):\n%s"
                    (with-current-buffer out (buffer-string)))
           (with-current-buffer out
@@ -166,7 +167,8 @@ Errors if the current branch has no associated open PR."
               (list (cons 'id (alist-get 'id j))
                     (cons 'number (alist-get 'number j))
                     (cons 'base (alist-get 'baseRefName j))
-                    (cons 'head (alist-get 'headRefOid j))))))
+                    (cons 'head (alist-get 'headRefOid j))
+                    (cons 'branch (alist-get 'headRefName j))))))
       (kill-buffer out))))
 
 (defun nitpick--pending-review (pr-id)
