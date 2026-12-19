@@ -215,7 +215,9 @@ the comment was written against.  Empty when the lines cannot be read."
          (text (nitpick-org--file-lines (alist-get 'root target) rev path start line)))
     (if (not text)
         ""
-      (format "#+begin_src %s\n%s#+end_src\n\n"
+      ;; Attributed so `ox-nitpick' can tell nitpick's record of the lines from
+      ;; a code block the reviewer wrote, and post only the latter.
+      (format "#+attr_nitpick: :quote t\n#+begin_src %s\n%s#+end_src\n\n"
               (or (nitpick-org--src-lang path) "")
               (if (string-suffix-p "\n" text) text (concat text "\n"))))))
 

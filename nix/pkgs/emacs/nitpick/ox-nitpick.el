@@ -1,0 +1,201 @@
+;;; ox-nitpick.el --- Export an Org review to a forge -*- lexical-binding: t; -*-
+
+;; Author: dotless
+;; Version: 0.1.0
+;; Package-Requires: ((emacs "29.1"))
+;; Keywords: vc, tools
+;; URL: https://git.gutimore.net/gutimore/dotless
+
+;;; Commentary:
+
+;; An export backend for the review documents `nitpick-org' writes, so posting
+;; a review is `C-c C-e' like exporting anything else rather than a verb of its
+;; own to remember.
+;;
+;; Two things it does that a document exporter does not.  The prose of each
+;; comment is transcoded to Markdown, which is what every forge wants and what
+;; ox is for.  The anchors are not prose at all - they are the properties of
+;; each entry - so the result is a list of comments, not one document.
+;;
+;; Posting happens in the menu entry's action, never in a translator: a
+;; transcoder with side effects would fire under `org-export-as' on every
+;; preview, and under async export it would fire in another process.  The
+;; action is handed ASYNC as its first argument and refuses it.
+
+;;; Code:
+
+(require 'ox)
+(require 'ox-md)
+(require 'org-element)
+(require 'subr-x)
+
+(defgroup nitpick-export nil
+  "Posting an Org review document to a forge."
+  :group 'nitpick
+  :prefix "nitpick-export-")
+
+;;;; The backend
+
+(defun nitpick-export-src-block (src-block _contents info)
+  "Transcode SRC-BLOCK, dropping the lines a comment was written against.
+INFO is as any transcoder's.  A block carrying `#+attr_nitpick: :quote t' is
+nitpick's own record of those lines; the forge shows the diff itself, so
+repeating it in the comment helps nobody.
+
+Any other block is the reviewer's and is kept, fenced and with its language
+named - `ox-md' indents code instead, which every forge renders but which
+cannot carry a language, and a GitHub suggestion is a \"suggestion\" block."
+  (if (org-export-read-attribute :attr_nitpick src-block :quote)
+      ""
+    (let ((code (org-remove-indentation
+                 (org-export-format-code-default src-block info))))
+      (format "```%s\n%s```"
+              (or (org-element-property :language src-block) "")
+              (if (string-suffix-p "\n" code) code (concat code "\n"))))))
+
+(defun nitpick-export-property-drawer (&rest _)
+  "Transcode a property drawer to nothing.
+An entry's anchor is read from these properties, not posted as part of it."
+  "")
+
+(org-export-define-derived-backend 'nitpick 'md
+  :options-alist
+  ;; A comment body is prose, not a document: `ox-md' would head each one with
+  ;; its own table of contents. `#+OPTIONS: toc:t' still overrides this.
+  '((:with-toc nil "toc" nil)
+    (:nitpick-host "NITPICK_HOST" nil nil t)
+    (:nitpick-repo "NITPICK_REPO" nil nil t)
+    (:nitpick-pr "NITPICK_PR" nil nil t)
+    (:nitpick-base "NITPICK_BASE" nil nil t)
+    (:nitpick-head "NITPICK_HEAD" nil nil t)
+    (:nitpick-verdict "NITPICK_VERDICT" nil "COMMENT" t))
+  :translate-alist
+  '((src-block . nitpick-export-src-block)
+    (property-drawer . nitpick-export-property-drawer))
+  :menu-entry
+  '(?n "Export as a pull request review"
+       ((?p "Preview what would be posted" nitpick-export-preview))))
+
+;;;; Reading the document
+
+(defun nitpick-export--prose (headline)
+  "Return HEADLINE's prose as Markdown, without its drawer or quoted lines.
+Exported on its own rather than as part of one document: what a forge is given
+is a comment at a time, and this is the only text of it."
+  (let* ((drawer (org-element-map (org-element-contents headline)
+                     'property-drawer #'identity nil t))
+         (beg (or (and drawer (org-element-property :end drawer))
+                  (org-element-property :contents-begin headline)))
+         (end (org-element-property :contents-end headline)))
+    (when (and beg end (< beg end))
+      (string-trim
+       (org-export-string-as (buffer-substring-no-properties beg end)
+                             'nitpick t)))))
+
+(defun nitpick-export--comment (headline)
+  "Return the comment HEADLINE carries, or nil when it anchors on nothing.
+Keys: `path', `line', `start-line', `side', `commit', `drift', `body'."
+  (let ((path (org-element-property :NITPICK_PATH headline))
+        (line (org-element-property :NITPICK_LINE headline)))
+    (when (and path line)
+      (let ((start (org-element-property :NITPICK_START_LINE headline)))
+        (list (cons 'path path)
+              (cons 'line (string-to-number line))
+              (cons 'start-line (and start (string-to-number start)))
+              (cons 'side (or (org-element-property :NITPICK_SIDE headline) "RIGHT"))
+              (cons 'commit (org-element-property :NITPICK_COMMIT headline))
+              (cons 'drift (org-element-property :NITPICK_DRIFT headline))
+              (cons 'body (or (nitpick-export--prose headline) "")))))))
+
+(defun nitpick-export-review (&optional buffer)
+  "Return the review BUFFER holds, ready to be posted.
+Keys: `host', `repo', `pr', `base', `head', `verdict', `summary' and
+`comments'.  An entry with a `NITPICK_PATH' is a comment on those lines;
+anything else is part of the review's own summary body."
+  (with-current-buffer (or buffer (current-buffer))
+    (unless (derived-mode-p 'org-mode)
+      (user-error "Not an Org review document"))
+    (let* ((info (org-export-get-environment 'nitpick))
+           (tree (org-element-parse-buffer))
+           (comments nil)
+           (summary nil))
+      (org-element-map tree 'headline
+        (lambda (headline)
+          ;; Only top-level entries are a review's parts; anything nested is
+          ;; the reviewer's own structure inside one.
+          (when (= 1 (org-element-property :level headline))
+            (let ((comment (nitpick-export--comment headline)))
+              (if comment
+                  (push comment comments)
+                (let ((prose (nitpick-export--prose headline)))
+                  (when (and prose (not (string-empty-p prose)))
+                    (push prose summary))))))))
+      (list (cons 'host (plist-get info :nitpick-host))
+            (cons 'repo (plist-get info :nitpick-repo))
+            (cons 'pr (plist-get info :nitpick-pr))
+            (cons 'base (plist-get info :nitpick-base))
+            (cons 'head (plist-get info :nitpick-head))
+            (cons 'verdict (upcase (or (plist-get info :nitpick-verdict) "COMMENT")))
+            (cons 'summary (string-join (nreverse summary) "\n\n"))
+            (cons 'comments (nreverse comments))))))
+
+(defun nitpick-export--check (review)
+  "Signal when REVIEW cannot be posted as it stands."
+  (dolist (key '(host repo pr))
+    (unless (and (alist-get key review)
+                 (not (string-empty-p (alist-get key review))))
+      (user-error "The document names no %s: is its #+NITPICK_%s: line there?"
+                  key (upcase (symbol-name key)))))
+  (unless (member (alist-get 'verdict review)
+                  '("COMMENT" "APPROVE" "REQUEST_CHANGES"))
+    (user-error "#+NITPICK_VERDICT: must be COMMENT, APPROVE or REQUEST_CHANGES"))
+  review)
+
+;;;; Preview
+
+(defun nitpick-export--render (review)
+  "Insert a readable rendering of REVIEW into the current buffer."
+  (insert (format "%s#%s on %s\n" (alist-get 'repo review)
+                  (alist-get 'pr review) (alist-get 'host review)))
+  (insert (format "verdict: %s   head: %s   base: %s\n"
+                  (alist-get 'verdict review)
+                  (or (alist-get 'head review) "?")
+                  (or (alist-get 'base review) "?")))
+  (let ((comments (alist-get 'comments review)))
+    (insert (format "%d comment(s)\n" (length comments)))
+    (let ((summary (alist-get 'summary review)))
+      (unless (string-empty-p summary)
+        (insert "\n--- summary body ---\n" summary "\n")))
+    (dolist (comment comments)
+      (insert (format "\n--- %s:%s%s%s ---\n"
+                      (alist-get 'path comment)
+                      (if (alist-get 'start-line comment)
+                          (format "%s-%s" (alist-get 'start-line comment)
+                                  (alist-get 'line comment))
+                        (alist-get 'line comment))
+                      (if (equal (alist-get 'side comment) "LEFT")
+                          " (base side)" "")
+                      (if (alist-get 'drift comment)
+                          (format " [DRIFT: %s]" (alist-get 'drift comment)) "")))
+      (insert (alist-get 'body comment) "\n"))))
+
+;;;###autoload
+(defun nitpick-export-preview (&optional async _subtreep _visible-only _body-only)
+  "Show what posting this review document would send, without sending it.
+ASYNC is refused: the point of a preview is to read it here and now."
+  (interactive)
+  (when async (user-error "A review preview is not exported asynchronously"))
+  (let ((review (nitpick-export--check (nitpick-export-review)))
+        (buffer (get-buffer-create "*nitpick-review*")))
+    (with-current-buffer buffer
+      (setq buffer-read-only nil)
+      (erase-buffer)
+      (nitpick-export--render review)
+      (goto-char (point-min))
+      (setq buffer-read-only t)
+      (local-set-key (kbd "q") #'quit-window))
+    (pop-to-buffer buffer)
+    review))
+
+(provide 'ox-nitpick)
+;;; ox-nitpick.el ends here

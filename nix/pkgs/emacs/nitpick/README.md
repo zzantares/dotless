@@ -30,6 +30,7 @@ to, so switching the default takes nothing away.
 | `nitpick-refresh` | Resync the worktree to the PR head after the author pushes |
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
+| `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
 | `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
 | `nitpick-gh-list` | List that pending review's drafts, flagging outdated ones |
 | `nitpick-gh-submit` | Publish that pending review |
@@ -164,6 +165,41 @@ Which pull request a capture belongs to is asked of
 believed; failing that it comes from the remote's URL, with `gh` filling in the
 number on github.com and the minibuffer asking when it cannot - which is what
 keeps the whole path usable offline and on Forgejo.
+
+## Posting a review document
+
+`C-c C-e n` in a review document, the export dispatcher's own key, because
+posting a review is an export and not a verb worth remembering separately.
+Today it offers `p`, a preview of exactly what would be sent; the drivers that
+send it land next.
+
+What the preview shows is the document read back: the pull request the keywords
+name, the verdict, the summary body, and one block per comment with its anchor
+and its Markdown.
+
+The prose of each comment is transcoded by a backend derived from `ox-md`, so
+Org markup arrives as Markdown - `=draw()=` as `` `draw()` ``, `/always/` as
+`*always*`. Two deliberate differences from `ox-md`:
+
+- **No table of contents.** A comment is prose, not a document. `#+OPTIONS:
+  toc:t` still overrides it.
+- **Code blocks are fenced, with their language.** `ox-md` indents code, which
+  every forge renders but which cannot name a language - and a GitHub
+  suggestion has to be a ` ```suggestion ` block.
+
+The quoted lines nitpick captured are *not* posted: the block carries
+`#+attr_nitpick: :quote t`, and the backend drops exactly that one. The forge
+already shows the diff, so repeating it helps nobody - but a code block *you*
+wrote in the comment is kept, which is what makes suggestions work.
+
+Posting lives in the dispatcher's action, never in a translator. A transcoder
+with side effects would fire on every preview, and under async export it would
+fire in another process - so the action is handed `ASYNC` as its first argument
+and refuses it.
+
+Anything the document does not name, it is refused for rather than guessed at: a
+missing `#+NITPICK_HOST:`, `#+NITPICK_REPO:` or `#+NITPICK_PR:`, or a
+`#+NITPICK_VERDICT:` that is not COMMENT, APPROVE or REQUEST_CHANGES.
 
 ## The diff navigator
 

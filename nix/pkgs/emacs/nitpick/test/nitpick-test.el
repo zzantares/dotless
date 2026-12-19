@@ -16,6 +16,7 @@
 (require 'nitpick-patch)
 (require 'nitpick-pr)
 (require 'nitpick-org)
+(require 'ox-nitpick)
 
 ;;;; Stub helper
 
@@ -3828,6 +3829,132 @@ behind."
       (let ((nitpick-draft-destination 'github))
         (nitpick-submit 'approve)
         (should called)))))
+
+
+;;;; Exporting a review document
+
+(defconst nitpick-test--review-doc
+  (concat "#+TITLE: Review of gutimore/dotless#99\n"
+          "#+NITPICK_HOST: git.gutimore.net\n"
+          "#+NITPICK_REPO: gutimore/dotless\n"
+          "#+NITPICK_PR: 99\n"
+          "#+NITPICK_BASE: master\n"
+          "#+NITPICK_HEAD: 9f2c1ab\n"
+          "#+NITPICK_VERDICT: REQUEST_CHANGES\n\n"
+          "* Summary\n\nTwo things to fix.\n\n"
+          "* ui/table.go:120-124\n"
+          ":PROPERTIES:\n"
+          ":NITPICK_PATH:       ui/table.go\n"
+          ":NITPICK_START_LINE: 120\n"
+          ":NITPICK_LINE:       124\n"
+          ":NITPICK_SIDE:       RIGHT\n"
+          ":NITPICK_COMMIT:     9f2c1ab\n"
+          ":END:\n\n"
+          "#+attr_nitpick: :quote t\n"
+          "#+begin_src go\nfor _, row := range rows {\n#+end_src\n\n"
+          "This ignores the error from =draw()=, which is /always/ wrong.\n\n"
+          "#+begin_src go\nif err := draw(row); err != nil {\n#+end_src\n")
+  "A review document as `nitpick-org' writes one, plus a hand-written summary.")
+
+(defmacro nitpick-test--in-review (&rest body)
+  "Run BODY in an Org buffer holding `nitpick-test--review-doc'."
+  (declare (indent 0))
+  `(with-temp-buffer
+     (insert nitpick-test--review-doc)
+     (org-mode)
+     ,@body))
+
+(ert-deftest nitpick-test-export-reads-the-forge-off-the-keywords ()
+  "The host picks the driver, so it has to survive the round trip."
+  (nitpick-test--in-review
+    (let ((review (nitpick-export-review)))
+      (should (equal (alist-get 'host review) "git.gutimore.net"))
+      (should (equal (alist-get 'repo review) "gutimore/dotless"))
+      (should (equal (alist-get 'pr review) "99"))
+      (should (equal (alist-get 'base review) "master"))
+      (should (equal (alist-get 'head review) "9f2c1ab"))
+      (should (equal (alist-get 'verdict review) "REQUEST_CHANGES")))))
+
+(ert-deftest nitpick-test-export-separates-the-summary-from-the-comments ()
+  "An entry with no anchor is the review's own body, not a comment on a line."
+  (nitpick-test--in-review
+    (let ((review (nitpick-export-review)))
+      (should (equal (alist-get 'summary review) "Two things to fix."))
+      (should (= 1 (length (alist-get 'comments review)))))))
+
+(ert-deftest nitpick-test-export-carries-the-anchor-of-each-comment ()
+  (nitpick-test--in-review
+    (let ((comment (car (alist-get 'comments (nitpick-export-review)))))
+      (should (equal (alist-get 'path comment) "ui/table.go"))
+      (should (equal (alist-get 'start-line comment) 120))
+      (should (equal (alist-get 'line comment) 124))
+      (should (equal (alist-get 'side comment) "RIGHT"))
+      (should (equal (alist-get 'commit comment) "9f2c1ab")))))
+
+(ert-deftest nitpick-test-export-posts-the-prose-and-not-the-record ()
+  "The quoted lines are nitpick's record; the forge shows the diff itself."
+  (nitpick-test--in-review
+    (let ((body (alist-get 'body (car (alist-get 'comments (nitpick-export-review))))))
+      (should (string-match-p "This ignores the error" body))
+      ;; Org markup became Markdown: verbatim to code, emphasis to emphasis
+      (should (string-match-p "`draw()`" body))
+      (should (string-match-p "\\*always\\*" body))
+      ;; the attributed block is gone, the reviewer's own block is not
+      (should-not (string-match-p "for _, row := range rows" body))
+      (should (string-match-p "```go\nif err := draw(row); err != nil {\n```" body))
+      ;; and nothing of the drawer leaks into what gets posted
+      (should-not (string-match-p "NITPICK_" body)))))
+
+(ert-deftest nitpick-test-export-refuses-a-document-naming-no-forge ()
+  "Posting half a review to a guessed forge is worse than refusing to post."
+  (dolist (kw '("#+NITPICK_HOST: git.gutimore.net\n"
+                "#+NITPICK_REPO: gutimore/dotless\n"
+                "#+NITPICK_PR: 99\n"))
+    (with-temp-buffer
+      (insert (string-replace kw "" nitpick-test--review-doc))
+      (org-mode)
+      (should-error (nitpick-export--check (nitpick-export-review))
+                    :type 'user-error))))
+
+(ert-deftest nitpick-test-export-refuses-a-verdict-no-forge-knows ()
+  (with-temp-buffer
+    (insert (string-replace "REQUEST_CHANGES" "LGTM" nitpick-test--review-doc))
+    (org-mode)
+    (should-error (nitpick-export--check (nitpick-export-review)) :type 'user-error)))
+
+(ert-deftest nitpick-test-export-defaults-the-verdict-to-a-comment ()
+  "A document with no verdict line is a plain review, not a broken one."
+  (with-temp-buffer
+    (insert (string-replace "#+NITPICK_VERDICT: REQUEST_CHANGES\n" ""
+                            nitpick-test--review-doc))
+    (org-mode)
+    (should (equal (alist-get 'verdict (nitpick-export-review)) "COMMENT"))))
+
+(ert-deftest nitpick-test-export-preview-sends-nothing-asynchronously ()
+  "Async export runs in another process, where posting has no business."
+  (nitpick-test--in-review
+    (should-error (nitpick-export-preview t) :type 'user-error)))
+
+(ert-deftest nitpick-test-export-refuses-a-buffer-that-is-not-a-document ()
+  (with-temp-buffer
+    (insert "not org at all\n")
+    (fundamental-mode)
+    (should-error (nitpick-export-review) :type 'user-error)))
+
+(ert-deftest nitpick-test-export-reads-what-the-capture-wrote ()
+  "The two halves meet here: what `nitpick-org' files, `ox-nitpick' must read."
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "the prose")
+    (find-file doc)
+    (let* ((review (nitpick-export-review))
+           (comment (car (alist-get 'comments review))))
+      (should (equal (alist-get 'host review) "h.example"))
+      (should (equal (alist-get 'pr review) "5"))
+      (should (equal (alist-get 'path comment) "a.el"))
+      (should (equal (alist-get 'line comment) 1))
+      (should (equal (alist-get 'commit comment) "abc1234"))
+      ;; the captured quote must not come back out as part of the comment
+      (should (equal (alist-get 'body comment) "the prose")))))
 
 
 (provide 'nitpick-test)

@@ -101,4 +101,8 @@ this behavior should leave point at the end of the headline."
   ;; review the same way it captures anything else. After the `setq': it
   ;; replaces the list wholesale, so registering earlier would be undone.
   (when (require 'nitpick-org nil t)
-    (nitpick-org-register-capture-template)))
+    (nitpick-org-register-capture-template))
+
+  ;; `C-c C-e n' in a review document: posting a review is an export like any
+  ;; other, rather than a verb of its own.
+  (require 'ox-nitpick nil t))
