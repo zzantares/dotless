@@ -143,6 +143,10 @@ config.scrollback_lines = 25000
 config.front_end = wezterm.target_triple:find("darwin") and "OpenGL" or "WebGpu"
 config.webgpu_power_preference = "HighPerformance"
 
+-- Cluster shaping is the suspected cause of WezTerm's 156 ms `unicode` vtebench
+-- result, against 1 ms for Ghostty. Costs CaskaydiaCove's ligatures; unverified.
+config.harfbuzz_features = { "calt=0", "clig=0", "liga=0" }
+
 -- ============================================================================
 -- tmux-style key bindings
 --   Leader / prefix: CTRL+g  (press & release, then the command key)
