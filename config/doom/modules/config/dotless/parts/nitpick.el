@@ -20,6 +20,10 @@
   (after! magit (+dotless-nitpick-bind-visit-keys))
   (after! evil-collection-magit (+dotless-nitpick-bind-visit-keys))
 
+  ;; Where a draft goes by default: an Org document, offline, any forge.
+  ;; `parts/org.el' is what puts it in the capture menu.
+  (require 'nitpick-org nil t)
+
   ;; the changed-file pane; a second feature, and nix ships no autoloads
   (when (require 'nitpick-tree nil t)
     ;; `nitpick-pr' opens a PR in that pane without checking it out, and

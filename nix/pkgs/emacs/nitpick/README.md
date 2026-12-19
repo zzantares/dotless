@@ -4,20 +4,36 @@ Batched pull request reviews from Emacs, anchored on the files on disk.
 
 The overlay adds `nitpick` to the Emacs package scope, and the `emacs` home
 module installs it. Comment on the line or the diff hunk at point, batch the
-drafts into a server-side pending review, submit them together with a verdict.
+drafts, submit them together with a verdict.
 
-Drafts live on the forge from the moment they are added, so they survive a crash
-and stay submittable from the web UI. GitHub via the `gh` CLI is the only backend
-today; the public names are backend-neutral (see dotless #99).
+Where a draft is kept is `nitpick-draft-destination`:
+
+- **`org`** (the default) files it in an Org document, one per pull request, by
+  way of `org-capture`. Nothing reaches a forge until the document is exported,
+  so a whole review can be written with the network down, against any forge.
+  See [Reviews as Org documents](#reviews-as-org-documents).
+- **`github`** adds it to a server-side pending review there and then. Drafts
+  live on the forge from the moment they are added, so they survive a crash and
+  stay submittable from the web UI - at the price of needing the network for
+  every comment, and of being GitHub's alone.
+
+The `nitpick-gh-*` commands are the GitHub path whatever the destination is set
+to, so switching the default takes nothing away.
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
 | `nitpick-comment` | Draft a comment on the line, region, or diff hunk at point |
-| `nitpick-list` | List the pending review's drafts, flagging outdated ones |
+| `nitpick-list` | Show the drafts so far - the Org document, or the pending review's |
 | `nitpick-submit` | Publish the drafts with COMMENT / APPROVE / REQUEST_CHANGES |
 | `nitpick-refresh` | Resync the worktree to the PR head after the author pushes |
+| `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
+| `nitpick-org-visit` | Open this pull request's Org review document |
+| `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
+| `nitpick-gh-list` | List that pending review's drafts, flagging outdated ones |
+| `nitpick-gh-submit` | Publish that pending review |
+| `nitpick-gh-refresh` | Resync, reporting how many of its drafts went stale |
 | `nitpick-diff-hl-set-base` | Diff the project against a revision you pick, instead of its checkout |
 | `nitpick-diff-hl-line-mode` | Paint the changed lines, not only the fringe |
 | `nitpick-tree` | Toggle the review: the pane of changed files, and the diff beside it |
@@ -66,7 +82,9 @@ nothing is bound - then bind `nitpick-prefix-map` wherever you like:
 
 ## What a comment lands on
 
-`nitpick-comment` reads its target from where it is called:
+Where the draft goes is `nitpick-draft-destination`; what it is *about* is the
+same question either way, and `nitpick-comment` reads it from where it is
+called:
 
 - In a **file buffer**, the line at point, or the lines a region covers.
 - In a **magit diff buffer** - `nitpick-diff-buffer-file`, the pane's `d`, any
@@ -83,6 +101,69 @@ changes, not the PR's. Revision buffers too - a commit's new-side line numbers
 are the PR head's only for the last commit on the branch. And a file with
 uncommitted changes is refused, because the new side of the diff is the
 worktree: edit it and the numbers stop being the PR's.
+
+## Reviews as Org documents
+
+The default destination. A review is one Org file, keyed by host, repository
+and pull request number:
+
+```
+~/Documents/org/nitpick/github.com/dlvhdr/gh-dash/447.org
+~/Documents/org/nitpick/git.gutimore.net/gutimore/dotless/99.org
+```
+
+The host rather than a forge name: which kind of forge it is can be worked out
+from the host, and the host is never ambiguous. `nitpick-org-directory` moves
+the tree.
+
+Drafting is `org-capture`, not a composer of nitpick's own. The template is a
+real entry in `org-capture-templates` - `nitpick-org-register-capture-template`
+adds it, and dotless' Doom config calls that - so it appears in the capture menu
+beside everything else and `C-c C-c`, `C-c C-k` and refiling behave as they do
+anywhere. Two keys reach the same template: the capture menu, and
+`nitpick-comment`, which binds `org-capture-entry` so no menu appears.
+
+A comment is one entry:
+
+```org
+#+TITLE: Review of dlvhdr/gh-dash#447
+#+NITPICK_HOST: github.com
+#+NITPICK_REPO: dlvhdr/gh-dash
+#+NITPICK_PR: 447
+#+NITPICK_BASE: main
+#+NITPICK_HEAD: 9f2c1ab
+#+NITPICK_VERDICT: COMMENT
+
+* ui/table.go:120-124
+:PROPERTIES:
+:NITPICK_PATH:       ui/table.go
+:NITPICK_START_LINE: 120
+:NITPICK_LINE:       124
+:NITPICK_SIDE:       RIGHT
+:NITPICK_COMMIT:     9f2c1ab
+:END:
+
+#+begin_src go
+	for _, row := range rows {
+#+end_src
+
+The prose comment.
+```
+
+The `src` block is data, not decoration. After a force-push the commit the
+comment was written against may be unreachable, and searching for these lines
+is then the only way to work out where the comment moved to. Do not replace it
+with a link.
+
+The keyword preamble is what a submit reads: `#+NITPICK_HOST:` picks the driver,
+and the rest names the pull request to post to. `#+NITPICK_VERDICT:` is the
+event the review is submitted with.
+
+Which pull request a capture belongs to is asked of
+`nitpick-org-pr-context-functions` first, so a pane that already opened one is
+believed; failing that it comes from the remote's URL, with `gh` filling in the
+number on github.com and the minibuffer asking when it cannot - which is what
+keeps the whole path usable offline and on Forgejo.
 
 ## The diff navigator
 

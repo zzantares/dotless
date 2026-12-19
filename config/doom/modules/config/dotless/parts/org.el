@@ -95,4 +95,10 @@ this behavior should leave point at the end of the headline."
           ("on" "Project notes" entry #'+org-capture-central-project-notes-file
            "* %U %?\n %i\n %a" :heading "Notes" :prepend t)
           ("oc" "Project changelog" entry #'+org-capture-central-project-changelog-file
-           "* %U %?\n %i\n %a" :heading "Changelog" :prepend t))))
+           "* %U %?\n %i\n %a" :heading "Changelog" :prepend t)))
+
+  ;; Put nitpick's review comment in that menu too, so `SPC n n' captures a
+  ;; review the same way it captures anything else. After the `setq': it
+  ;; replaces the list wholesale, so registering earlier would be undone.
+  (when (require 'nitpick-org nil t)
+    (nitpick-org-register-capture-template)))

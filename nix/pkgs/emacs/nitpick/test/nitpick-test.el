@@ -15,6 +15,7 @@
 (require 'diffwalk-core)
 (require 'nitpick-patch)
 (require 'nitpick-pr)
+(require 'nitpick-org)
 
 ;;;; Stub helper
 
@@ -271,7 +272,7 @@ magit or forge does not leave definitions behind."
           (pop-to-buffer (lambda (&rest _) nil)))
        (goto-char (point-min))
        (forward-line 1)
-       (nitpick-comment (line-beginning-position) (line-end-position))
+       (nitpick-gh-comment (line-beginning-position) (line-end-position))
        (with-current-buffer "*nitpick-comment*"
          (should (equal (alist-get 'path nitpick--comment-ctx) "src/thing.el"))
          (should (equal (alist-get 'line nitpick--comment-ctx) 2))
@@ -288,7 +289,7 @@ magit or forge does not leave definitions behind."
           (pop-to-buffer (lambda (&rest _) nil)))
        (let ((beg (point-min))
              (end (save-excursion (goto-char (point-min)) (forward-line 2) (point))))
-         (nitpick-comment beg end))
+         (nitpick-gh-comment beg end))
        (with-current-buffer "*nitpick-comment*"
          (should (equal (alist-get 'start-line nitpick--comment-ctx) 1))
          (should (equal (alist-get 'line nitpick--comment-ctx) 2)))))))
@@ -303,12 +304,12 @@ magit or forge does not leave definitions behind."
           (magit-file-relative-name (lambda (&rest _) "src/thing.el")))
        (goto-char (point-max))
        (insert "dirty\n")
-       (should-error (nitpick-comment (point-min) (point-max)) :type 'user-error)))))
+       (should-error (nitpick-gh-comment (point-min) (point-max)) :type 'user-error)))))
 
 (ert-deftest nitpick-test-comment-refuses-a-non-file-buffer ()
   (nitpick-test--with-stubs ((nitpick--gh (lambda () "/bin/true")))
     (with-temp-buffer
-      (should-error (nitpick-comment (point-min) (point-max)) :type 'user-error))))
+      (should-error (nitpick-gh-comment (point-min) (point-max)) :type 'user-error))))
 
 ;;;; Diff-buffer targets
 
@@ -440,7 +441,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
        (nitpick--diff-buffer-p (lambda () t))
        (nitpick--diff-hunk-at-point (lambda () nil)))
     (with-temp-buffer
-      (should-error (nitpick-comment) :type 'user-error))))
+      (should-error (nitpick-gh-comment) :type 'user-error))))
 
 (ert-deftest nitpick-test-comment-targets-the-hunk-at-point ()
   (nitpick-test--in-hunk
@@ -452,7 +453,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
           (magit-toplevel (lambda (&rest _) "/repo"))
           (magit-git-success (lambda (&rest _) t))
           (pop-to-buffer (lambda (&rest _) nil)))
-       (nitpick-comment)
+       (nitpick-gh-comment)
        (with-current-buffer "*nitpick-comment*"
          (should (equal (alist-get 'path nitpick--comment-ctx) "src/thing.el"))
          (should (equal (alist-get 'side nitpick--comment-ctx) "RIGHT"))
@@ -474,7 +475,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
               (list (cons 'root default-directory) (cons 'path "src/thing.el")
                     (cons 'line 12) (cons 'start-line 11) (cons 'side "LEFT")))
         (insert "on the base side")
-        (nitpick--comment-add))
+        (nitpick-gh--comment-add))
       (should (equal (alist-get 'd (cdr cell)) "LEFT"))
       (should (equal (alist-get 's (cdr cell)) 11)))))
 
@@ -490,7 +491,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
          (nitpick--pr-ctx (lambda (&rest _) '((id . "PR_1") (number . 97))))
          (nitpick--pending-review (lambda (_) "PRR_1"))
          (pop-to-buffer (lambda (&rest _) nil)))
-      (nitpick-submit (car case))
+      (nitpick-gh-submit (car case))
       (with-current-buffer "*nitpick-submit*"
         (should (equal (alist-get 'event nitpick--submit-ctx) (cdr case)))))))
 
@@ -499,7 +500,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
       ((magit-toplevel (lambda (&rest _) "/tmp"))
        (nitpick--pr-ctx (lambda (&rest _) '((id . "PR_1") (number . 97))))
        (nitpick--pending-review (lambda (_) nil)))
-    (should-error (nitpick-submit 'approve) :type 'user-error)))
+    (should-error (nitpick-gh-submit 'approve) :type 'user-error)))
 
 (ert-deftest nitpick-test-submit-send-omits-an-empty-body ()
   "GitHub rejects an empty body string; the variable must be absent instead."
@@ -515,7 +516,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
         (setq nitpick--submit-ctx
               '((root . "/tmp") (review . "PRR_1") (event . "APPROVE") (number . 97)))
         (insert "   \n  ")
-        (nitpick--submit-send))
+        (nitpick-gh--submit-send))
       (should (equal (alist-get 'e (cdr cell)) "APPROVE"))
       (should (equal (alist-get 'r (cdr cell)) "PRR_1"))
       (should-not (assq 'b (cdr cell))))))
@@ -533,7 +534,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
         (setq nitpick--submit-ctx
               '((root . "/tmp") (review . "PRR_1") (event . "COMMENT") (number . 97)))
         (insert "\n  looks good  \n")
-        (nitpick--submit-send))
+        (nitpick-gh--submit-send))
       (should (equal (alist-get 'b (cdr cell)) "looks good")))))
 
 ;;;; Forge integration
@@ -563,7 +564,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
         ((magit-toplevel (lambda (&rest _) "/tmp"))
          (nitpick--pr-ctx (lambda (&rest _) '((id . "PR_1") (number . 1))))
          (nitpick--pending-review (lambda (_) nil))
-         (nitpick-submit (lambda (&rest _) (setq called 'batched))))
+         (nitpick-gh-submit (lambda (&rest _) (setq called 'batched))))
       (nitpick--maybe-submit-via-forge
        'approve (lambda (&rest _) (setq called 'native)) nil)
       (should (eq called 'native)))))
@@ -574,7 +575,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
         ((magit-toplevel (lambda (&rest _) "/tmp"))
          (nitpick--pr-ctx (lambda (&rest _) '((id . "PR_1") (number . 1))))
          (nitpick--pending-review (lambda (_) "PRR_1"))
-         (nitpick-submit (lambda (&rest _) (setq called 'batched))))
+         (nitpick-gh-submit (lambda (&rest _) (setq called 'batched))))
       (nitpick--maybe-submit-via-forge
        'approve (lambda (&rest _) (setq called 'native)) nil)
       (should (eq called 'batched)))))
@@ -583,7 +584,7 @@ suite never needs magit's classes.  COMBINED fills the slot of that name."
   (let (called)
     (nitpick-test--with-stubs
         ((magit-toplevel (lambda (&rest _) nil))
-         (nitpick-submit (lambda (&rest _) (setq called 'batched))))
+         (nitpick-gh-submit (lambda (&rest _) (setq called 'batched))))
       (nitpick--maybe-submit-via-forge
        'approve (lambda (&rest _) (setq called 'native)) nil)
       (should (eq called 'native)))))
@@ -3534,6 +3535,226 @@ worked out before another buffer is switched to - which is where it lands."
     (let ((nitpick-pr--jobs (list (cons "o/r#7" (list :process 'dead)))))
       (should-not (nitpick-pr--job "o/r#7"))
       (should-not nitpick-pr--jobs))))
+
+;;;; The Org review document
+
+(ert-deftest nitpick-test-org-parses-every-remote-spelling ()
+  "Host and repository must come out of all the URL forms git accepts."
+  (dolist (case '(("git@github.com:dlvhdr/gh-dash.git" "github.com" "dlvhdr/gh-dash")
+                  ("git@github.com:dlvhdr/gh-dash"     "github.com" "dlvhdr/gh-dash")
+                  ("https://github.com/dlvhdr/gh-dash.git" "github.com" "dlvhdr/gh-dash")
+                  ("https://github.com/dlvhdr/gh-dash/"    "github.com" "dlvhdr/gh-dash")
+                  ("ssh://git@git.gutimore.net:22/gutimore/dotless.git"
+                   "git.gutimore.net" "gutimore/dotless")
+                  ("https://git.gutimore.net/gutimore/dotless"
+                   "git.gutimore.net" "gutimore/dotless")
+                  ;; a nested GitLab group is still one repository path
+                  ("https://gitlab.com/grp/sub/proj.git"
+                   "gitlab.com" "grp/sub/proj")))
+    (let ((got (nitpick-org--parse-remote (nth 0 case))))
+      (should (equal (car got) (nth 1 case)))
+      (should (equal (cdr got) (nth 2 case))))))
+
+(ert-deftest nitpick-test-org-refuses-a-remote-with-no-repository ()
+  "A bare host names no repository, so it must not be read as one."
+  (should-not (nitpick-org--parse-remote "https://github.com"))
+  (should-not (nitpick-org--parse-remote "git@github.com:"))
+  (should-not (nitpick-org--parse-remote nil)))
+
+(ert-deftest nitpick-test-org-files-a-review-by-host-repo-and-number ()
+  (let ((nitpick-org-directory "/tmp/reviews"))
+    (should (equal (nitpick-org-file '((host . "github.com")
+                                       (repo . "dlvhdr/gh-dash")
+                                       (number . 447)))
+                   "/tmp/reviews/github.com/dlvhdr/gh-dash/447.org"))))
+
+(ert-deftest nitpick-test-org-names-a-src-language-from-the-file-name ()
+  ;; Emacs maps .go to the `go-ts-mode-maybe' dispatcher, not to a mode
+  (should (equal (nitpick-org--src-lang "ui/table.go") "go"))
+  (should (equal (nitpick-org--src-lang "lisp/thing.el") "emacs-lisp"))
+  (should (equal (nitpick-org--src-lang "run.sh") "sh"))
+  ;; a plain text file has no language worth naming
+  (should-not (nitpick-org--src-lang "NOTES.txt")))
+
+(ert-deftest nitpick-test-org-preamble-names-the-forge-and-the-pull-request ()
+  "The host is what picks the driver at submit time, so it must be recorded."
+  (let ((text (nitpick-org--preamble '((host . "git.gutimore.net")
+                                       (repo . "gutimore/dotless")
+                                       (number . 99) (base . "master")
+                                       (head . "deadbeef")))))
+    (should (string-match-p "^#\\+NITPICK_HOST: git\\.gutimore\\.net$" text))
+    (should (string-match-p "^#\\+NITPICK_REPO: gutimore/dotless$" text))
+    (should (string-match-p "^#\\+NITPICK_PR: 99$" text))
+    (should (string-match-p "^#\\+NITPICK_BASE: master$" text))
+    (should (string-match-p "^#\\+NITPICK_HEAD: deadbeef$" text))))
+
+(ert-deftest nitpick-test-org-seeds-a-preamble-only-once ()
+  "Re-capturing into a document must not stack a second preamble on it."
+  (let ((ctx '((host . "github.com") (repo . "o/r") (number . 7)
+               (base . "main") (head . "abc1234"))))
+    (with-temp-buffer
+      (nitpick-org--ensure-preamble ctx)
+      (nitpick-org--ensure-preamble ctx)
+      (goto-char (point-min))
+      (should (= 1 (count-matches "^#\\+NITPICK_PR:" (point-min) (point-max)))))))
+
+(ert-deftest nitpick-test-org-entry-records-the-anchor-as-properties ()
+  "What the forge is told is these properties, so each one must be written."
+  (let ((text (nitpick-org--entry
+               '((root . "/tmp/wt") (path . "ui/table.go") (line . 124)
+                 (start-line . 120) (side . "RIGHT"))
+               '((head . "9f2c1ab") (base . "main")))))
+    (should (string-match-p "^\\* ui/table\\.go:120-124$" text))
+    (should (string-match-p ":NITPICK_PATH: +ui/table\\.go$" text))
+    (should (string-match-p ":NITPICK_START_LINE: +120$" text))
+    (should (string-match-p ":NITPICK_LINE: +124$" text))
+    (should (string-match-p ":NITPICK_SIDE: +RIGHT$" text))
+    (should (string-match-p ":NITPICK_COMMIT: +9f2c1ab$" text))
+    ;; capture leaves point where the prose goes, after the quoted lines
+    (should (string-suffix-p "%?" text))))
+
+(ert-deftest nitpick-test-org-entry-omits-a-start-line-for-one-line ()
+  "A single line is not a range, and a start equal to the end reads as one."
+  (let ((text (nitpick-org--entry
+               '((root . "/tmp/wt") (path . "a.el") (line . 12)
+                 (start-line) (side . "RIGHT"))
+               '((head . "abc1234")))))
+    (should (string-match-p "^\\* a\\.el:12$" text))
+    (should-not (string-match-p "NITPICK_START_LINE" text))))
+
+(ert-deftest nitpick-test-org-quotes-the-lines-under-review ()
+  "The quoted lines are what a drifted review is re-anchored from."
+  (let* ((dir (make-temp-file "nitpick-org" t))
+         (file (expand-file-name "a.el" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "one\ntwo\nthree\nfour\n"))
+          (let ((text (nitpick-org--quote
+                       `((root . ,dir) (path . "a.el") (line . 3)
+                         (start-line . 2) (side . "RIGHT"))
+                       '((base . "main")))))
+            (should (string-match-p "#\\+begin_src emacs-lisp\n" text))
+            (should (string-match-p "two\nthree\n" text))
+            (should-not (string-match-p "one" text))
+            (should-not (string-match-p "four" text))))
+      (delete-directory dir t))))
+
+(ert-deftest nitpick-test-org-quote-is-empty-when-the-lines-are-unreadable ()
+  "A missing file must not abort the capture: the prose is the point."
+  (should (equal (nitpick-org--quote
+                  '((root . "/nonexistent") (path . "a.el") (line . 1)
+                    (start-line) (side . "RIGHT"))
+                  '((base . "main")))
+                 "")))
+
+(ert-deftest nitpick-test-org-believes-a-pane-over-git ()
+  "A pane that opened a pull request knows it; git can only guess."
+  (let ((nitpick-org-pr-context-functions
+         (list (lambda (root) `((root . ,root) (host . "codeberg.org")
+                                (repo . "o/r") (number . 3))))))
+    (nitpick-test--with-stubs
+        ((magit-toplevel (lambda (&rest _) "/tmp/wt"))
+         (magit-git-string (lambda (&rest _) (error "git must not be asked"))))
+      (should (equal (alist-get 'host (nitpick-org-pr-context)) "codeberg.org"))
+      (should (equal (alist-get 'number (nitpick-org-pr-context)) 3)))))
+
+(ert-deftest nitpick-test-org-reads-a-github-pull-request-from-gh ()
+  (nitpick-test--with-stubs
+      ((nitpick--remote (lambda () "origin"))
+       (magit-git-string
+        (lambda (&rest args)
+          (if (equal args '("remote" "get-url" "origin"))
+              "git@github.com:dlvhdr/gh-dash.git"
+            "localsha")))
+       (nitpick--pr-ctx (lambda (&rest _)
+                          '((number . 447) (base . "main") (head . "9f2c1ab")))))
+    (let ((ctx (nitpick-org--pr-context-from-git "/tmp/wt")))
+      (should (equal (alist-get 'host ctx) "github.com"))
+      (should (equal (alist-get 'repo ctx) "dlvhdr/gh-dash"))
+      (should (equal (alist-get 'number ctx) 447))
+      (should (equal (alist-get 'head ctx) "9f2c1ab")))))
+
+(ert-deftest nitpick-test-org-asks-for-the-number-off-github ()
+  "Forgejo has no `gh', and offline neither has GitHub: ask, do not fail."
+  (nitpick-test--with-stubs
+      ((nitpick--remote (lambda () "origin"))
+       (magit-git-string
+        (lambda (&rest args)
+          (if (equal args '("remote" "get-url" "origin"))
+              "ssh://git@git.gutimore.net/gutimore/dotless.git"
+            "localsha")))
+       (magit-main-branch (lambda () "master"))
+       (read-number (lambda (&rest _) 99))
+       (nitpick--pr-ctx (lambda (&rest _) (error "gh must not be called"))))
+    (let ((ctx (nitpick-org--pr-context-from-git "/tmp/wt")))
+      (should (equal (alist-get 'host ctx) "git.gutimore.net"))
+      (should (equal (alist-get 'number ctx) 99))
+      (should (equal (alist-get 'base ctx) "master"))
+      (should (equal (alist-get 'head ctx) "localsha")))))
+
+(ert-deftest nitpick-test-org-capture-entry-targets-nitpick ()
+  "Both halves must be nitpick's, or the capture files itself somewhere else."
+  (let ((entry (nitpick-org-capture-entry)))
+    (should (equal (nth 0 entry) nitpick-org-capture-key))
+    (should (eq (nth 2 entry) 'entry))
+    (should (equal (nth 3 entry) '(function nitpick-org-capture-target)))
+    (should (equal (nth 4 entry) '(function nitpick-org-capture-template)))))
+
+(ert-deftest nitpick-test-org-registers-its-template-once ()
+  "Registering twice must replace nitpick's entry, not add a second one."
+  (let ((org-capture-templates '(("t" "Task" entry (file "t.org") "* %?"))))
+    (nitpick-org-register-capture-template)
+    (nitpick-org-register-capture-template)
+    (should (= 1 (cl-count nitpick-org-capture-key org-capture-templates
+                           :key #'car :test #'equal)))
+    ;; the user's own templates survive, and keep their place
+    (should (equal (car (car org-capture-templates)) "t"))))
+
+(ert-deftest nitpick-test-org-capture-target-needs-a-pull-request ()
+  "Picked from the menu outside a review, it must say so, not file a stray."
+  (let ((org-capture-plist nil))
+    (should-error (nitpick-org-capture-target) :type 'user-error)))
+
+;;;; Destination dispatch
+
+(ert-deftest nitpick-test-comment-routes-by-destination ()
+  "The public verb keeps its name, so only where it files may change."
+  (let (called)
+    (nitpick-test--with-stubs
+        ((nitpick-gh-comment (lambda (&rest _) (setq called 'github)))
+         (nitpick-org-comment (lambda (&rest _) (setq called 'org))))
+      (let ((nitpick-draft-destination 'github))
+        (nitpick-comment)
+        (should (eq called 'github)))
+      (let ((nitpick-draft-destination 'org))
+        (nitpick-comment)
+        (should (eq called 'org))))))
+
+(ert-deftest nitpick-test-list-routes-by-destination ()
+  (let (called)
+    (nitpick-test--with-stubs
+        ((nitpick-gh-list (lambda (&rest _) (setq called 'github)))
+         (nitpick-org-visit (lambda (&rest _) (setq called 'org))))
+      (let ((nitpick-draft-destination 'github))
+        (nitpick-list)
+        (should (eq called 'github)))
+      (let ((nitpick-draft-destination 'org))
+        (nitpick-list)
+        (should (eq called 'org))))))
+
+(ert-deftest nitpick-test-submit-of-an-org-review-points-at-the-document ()
+  "An Org review is posted from what you last read, not from a buffer away."
+  (let ((nitpick-draft-destination 'org))
+    (should-error (nitpick-submit) :type 'user-error)))
+
+(ert-deftest nitpick-test-submit-still-submits-a-github-pending-review ()
+  (let (called)
+    (nitpick-test--with-stubs
+        ((nitpick-gh-submit (lambda (&rest _) (setq called t))))
+      (let ((nitpick-draft-destination 'github))
+        (nitpick-submit 'approve)
+        (should called)))))
+
 
 (provide 'nitpick-test)
 ;;; nitpick-test.el ends here

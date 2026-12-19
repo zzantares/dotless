@@ -9,16 +9,21 @@
 ;;; Commentary:
 
 ;; Review a pull request from the files on disk: comment on the line at point,
-;; batch the comments into a server-side pending review, submit them together
-;; with a verdict.  Drafts live on the forge from the moment they are added, so
-;; they survive a crash and stay submittable from the web UI.
+;; batch the comments, submit them together with a verdict.
+;;
+;; Where a draft is kept is `nitpick-draft-destination':
+;;
+;; - `org' (the default) files it in an Org document, one per pull request, by
+;;   way of `org-capture'.  Nothing reaches a forge until that document is
+;;   exported, so a whole review can be written offline.  See `nitpick-org'.
+;; - `github' adds it to a server-side pending review there and then, which is
+;;   crash-safe and stays submittable from the web UI, but needs the network
+;;   for every comment and only GitHub has it.  The `nitpick-gh-*' commands are
+;;   that path whatever the destination is set to.
 ;;
 ;; Commands: `nitpick-comment', `nitpick-list', `nitpick-submit',
 ;; `nitpick-refresh'.  `nitpick-mode' puts them on `nitpick-keymap-prefix' (C-c v by
 ;; default); leave it off to bind `nitpick-prefix-map' yourself.
-;;
-;; GitHub via the `gh' CLI is the only backend today; the public names are
-;; backend-neutral so another forge can be added behind them.
 
 ;;; Code:
 
@@ -72,6 +77,10 @@
 (defvar diff-hl-fringe-face-function)
 (declare-function projectile-invalidate-cache "projectile" (prompt))
 (declare-function eieio-oref "eieio-core" (obj slot))
+;; The Org destination is a feature of its own, required where it is used: it
+;; pulls in org, and the GitHub path has no need of it.
+(declare-function nitpick-org-comment "nitpick-org" (&optional beg end))
+(declare-function nitpick-org-visit "nitpick-org" ())
 
 (defgroup nitpick nil
   "Batched pull request reviews from the files on disk."
@@ -81,6 +90,19 @@
 (defcustom nitpick-gh-executable "gh"
   "The `gh' CLI used to talk to GitHub.  Nix pins this to a store path."
   :type 'string
+  :group 'nitpick)
+
+(defcustom nitpick-draft-destination 'org
+  "Where `nitpick-comment' files a draft.
+
+`org' keeps the review in an Org document and reaches no forge until it is
+exported, so it works offline and on any forge.  `github' adds the draft to a
+GitHub pending review as it is written, which is crash-safe but needs the
+network for every comment.
+
+The `nitpick-gh-*' commands are the GitHub path whatever this is set to."
+  :type '(choice (const :tag "An Org review document" org)
+                 (const :tag "A GitHub pending review" github))
   :group 'nitpick)
 
 (defun nitpick--gh ()
@@ -328,11 +350,11 @@ anywhere else."
 ;;;; Commands
 
 ;;;###autoload
-(defun nitpick-comment (&optional beg end)
+(defun nitpick-gh-comment (&optional beg end)
   "Add an inline review comment as a draft on this PR's pending review.
 It is saved to the pending review immediately (created if needed), so it is
 server-side and crash-safe.  Publish the whole review later via
-`nitpick-submit' or Forge's approve / request-changes.
+`nitpick-gh-submit' or Forge's approve / request-changes.
 
 What it comments on depends on where it is called:
 
@@ -363,7 +385,7 @@ a hunk); the forge rejects anything outside it."
                     path
                     (if start (format "%d-%d" start line) line)
                     (if (equal (alist-get 'side ctx) "LEFT") " (base side)" "")))
-      (local-set-key (kbd "C-c C-c") #'nitpick--comment-add)
+      (local-set-key (kbd "C-c C-c") #'nitpick-gh--comment-add)
       (local-set-key (kbd "C-c C-k") #'nitpick-cancel))
     (pop-to-buffer buf)
     (message "Write your comment, then C-c C-c to add it to the pending review")))
@@ -374,7 +396,7 @@ a hunk); the forge rejects anything outside it."
   (interactive)
   (let ((b (current-buffer))) (quit-window) (kill-buffer b)))
 
-(defun nitpick--comment-add ()
+(defun nitpick-gh--comment-add ()
   "Add the composed comment as a draft thread on the PR's pending review."
   (interactive)
   (let* ((ctx nitpick--comment-ctx)
@@ -386,7 +408,7 @@ a hunk); the forge rejects anything outside it."
       (when (and (stringp (alist-get 'head pr))
                  (not (string-prefix-p local (alist-get 'head pr)))
                  (not (string-prefix-p (alist-get 'head pr) local)))
-        (message "Warning: worktree HEAD differs from PR head - run `nitpick-refresh'"))
+        (message "Warning: worktree HEAD differs from PR head - run `nitpick-gh-refresh'"))
       (nitpick--add-thread
        (nitpick--ensure-review (alist-get 'id pr) (alist-get 'head pr))
        (alist-get 'path ctx) (alist-get 'line ctx) (alist-get 'start-line ctx) body
@@ -395,7 +417,7 @@ a hunk); the forge rejects anything outside it."
       (message "Added draft comment to pending review of PR #%s" (alist-get 'number pr)))))
 
 ;;;###autoload
-(defun nitpick-list ()
+(defun nitpick-gh-list ()
   "List the draft comments in this PR's pending review, read live from the forge."
   (interactive)
   (let* ((root (or (magit-toplevel) (user-error "Not inside a git repository")))
@@ -428,7 +450,7 @@ a hunk); the forge rejects anything outside it."
       (pop-to-buffer buf))))
 
 ;;;###autoload
-(defun nitpick-submit (&optional event)
+(defun nitpick-gh-submit (&optional event)
   "Submit this PR's pending review.
 EVENT is `comment' (default), `approve', or `request-changes'.  Opens a composer
 for the summary body; C-c C-c publishes all draft comments together with the
@@ -452,12 +474,12 @@ verdict."
         (setq header-line-format
               (format " Submit %s review of PR #%s  -  C-c C-c publish - C-c C-k cancel"
                       gh-event (alist-get 'number pr)))
-        (local-set-key (kbd "C-c C-c") #'nitpick--submit-send)
+        (local-set-key (kbd "C-c C-c") #'nitpick-gh--submit-send)
         (local-set-key (kbd "C-c C-k") #'nitpick-cancel))
       (pop-to-buffer buf)
       (message "Optional summary, then C-c C-c to publish the %s review" gh-event))))
 
-(defun nitpick--submit-send ()
+(defun nitpick-gh--submit-send ()
   "Publish the pending review with the chosen event and summary body."
   (interactive)
   (let* ((ctx nitpick--submit-ctx)
@@ -479,7 +501,7 @@ verdict."
              (if url (concat ": " url) ""))))
 
 ;;;###autoload
-(defun nitpick-refresh ()
+(defun nitpick-gh-refresh ()
   "Resync the worktree and diff-hl to the PR's latest head, report stale drafts.
 Run after the author pushes new commits mid-review.  Aborts if the worktree has
 uncommitted changes (a review worktree should have none)."
@@ -506,7 +528,52 @@ uncommitted changes (a review worktree should have none)."
             (message "Resynced PR #%s to %s - %d/%d draft comment(s) now outdated%s"
                      (alist-get 'number pr) (substring new-head 0 7)
                      n-out (length items)
-                     (if (> n-out 0) " (`nitpick-list' to review)" ""))))))))
+                     (if (> n-out 0) " (`nitpick-gh-list' to review)" ""))))))))
+
+;;;; Commands: the destination dispatchers
+
+;; The public verbs. They keep their names whichever destination is in force,
+;; so a binding, a `remap' or a muscle memory survives switching it.
+
+;;;###autoload
+(defun nitpick-comment (&optional beg end)
+  "Draft a review comment on BEG..END, or on the line or hunk at point.
+Filed where `nitpick-draft-destination' says: an Org review document by
+default, a GitHub pending review when it is set to `github'."
+  (interactive (if (use-region-p) (list (region-beginning) (region-end)) nil))
+  (pcase nitpick-draft-destination
+    ('github (nitpick-gh-comment beg end))
+    (_ (require 'nitpick-org)
+       (nitpick-org-comment beg end))))
+
+;;;###autoload
+(defun nitpick-list ()
+  "Show the drafts of this pull request's review.
+The Org review document itself, or the GitHub pending review's drafts read
+live from the forge, according to `nitpick-draft-destination'."
+  (interactive)
+  (pcase nitpick-draft-destination
+    ('github (nitpick-gh-list))
+    (_ (require 'nitpick-org)
+       (nitpick-org-visit))))
+
+;;;###autoload
+(defun nitpick-submit (&optional event)
+  "Submit this pull request's review with EVENT as the verdict.
+Only the GitHub destination submits from here.  An Org review is submitted
+from the document, through the export dispatcher, so that what is posted is
+what you last read."
+  (interactive)
+  (pcase nitpick-draft-destination
+    ('github (nitpick-gh-submit event))
+    (_ (user-error "Submit an Org review from the document itself (C-c C-e)"))))
+
+;;;###autoload
+(defun nitpick-refresh ()
+  "Resync the worktree and diff-hl to the pull request's latest head.
+Reports stale drafts of a GitHub pending review as it goes."
+  (interactive)
+  (nitpick-gh-refresh))
 
 ;;;; diff-hl: paint the changed lines, not only the fringe
 
@@ -1380,7 +1447,7 @@ changed while LSP and jump-to-definition keep working on the real files."
                      (let ((default-directory root))
                        (nitpick--pending-review (alist-get 'id (nitpick--pr-ctx root))))))))
     (if rid
-        (nitpick-submit event)
+        (nitpick-gh-submit event)
       (apply orig-fun args))))
 
 (defun nitpick--forge-approve-advice (orig-fun &rest args)

@@ -83,7 +83,9 @@
          ;; renders a vc-diff buffer, not a magit one.
          :desc "Diff file vs base"         :m "d" #'nitpick-diff-buffer-file
          :desc "Comment on PR line(s)"     :m "c" #'nitpick-comment
-         :desc "List pending review"       :m "l" #'nitpick-list
+         ;; Both follow `nitpick-draft-destination': the Org review document,
+         ;; or a GitHub pending review's drafts read off the forge.
+         :desc "Review drafts so far"      :m "l" #'nitpick-list
          :desc "Submit review (comment)"   :m "s" #'nitpick-submit
          :desc "Refresh review to PR head" :m "f" #'nitpick-refresh
          :desc "Set the diff base"         :m "b" #'nitpick-diff-hl-set-base
