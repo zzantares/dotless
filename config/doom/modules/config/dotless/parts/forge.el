@@ -7,6 +7,18 @@
          (expand-file-name "doom/forge-database.sqlite"
                            (or (getenv "XDG_DATA_HOME") "~/.local/share")))
 
+  ;; Cap the topic sections of the status buffer; forge lists 200 by default.
+  (setopt forge-status-buffer-default-topic-filters
+          (forge--topics-spec :type 'topic :active t :state 'open
+                              :order 'newest :limit 50))
+
+  (defcustom zz-forge-requested-reviews-limit 25
+    "How many pull-requests the \"Awaiting my review\" section lists at most.
+Open ones are listed first, so a nil value is the only way to see every
+merged pull-request that is still unread."
+    :type '(choice natnum (const :tag "no limit" nil))
+    :group 'forge)
+
   (defun zz-forge--username (&optional repo)
     "Return my login on REPO's forge, on GitHub when REPO is nil.
 `ghub--username' errors when the git variable is unset, and a status
@@ -16,13 +28,37 @@ section must not take the whole status buffer down with it."
           (ghub--username repo)
         (ghub--username nil 'github))))
 
+  (defun zz-forge--requested-reviews (repo me)
+    "Return pull-requests on REPO awaiting review from ME, open ones first.
+The two queries together are the `:active' set: every open pull-request,
+plus the merged ones whose review request is still unread.  Querying
+them apart is what keeps merged ones from crowding the open ones out of
+`zz-forge-requested-reviews-limit'.  Both specs pass `:active' nil, which
+is what lets `state' and `status' mean anything at all."
+    (let* ((limit zz-forge-requested-reviews-limit)
+           (open (forge--list-topics
+                  (forge--topics-spec :type 'pullreq :reviewer me :active nil
+                                      :state 'open :limit limit)
+                  repo))
+           (ids (mapcar (lambda (topic) (oref topic id)) open))
+           (unread (seq-remove
+                    (lambda (topic) (member (oref topic id) ids))
+                    (forge--list-topics
+                     (forge--topics-spec :type 'pullreq :reviewer me :active nil
+                                         :state nil :status 'inbox :limit limit)
+                     repo)))
+           (topics (append open unread)))
+      (if limit (seq-take topics limit) topics)))
+
   (defun zz-forge-insert-requested-reviews ()
     "Insert a list of pull-requests awaiting my review."
-    (when-let* ((repo (forge-get-repository :tracked?))
-                (me (zz-forge--username repo)))
-      (forge-insert-pullreqs
-       (forge--topics-spec :type 'pullreq :active t :state 'open :reviewer me)
-       "Awaiting my review")))
+    (when-let* ((_ (forge-db t))
+                (repo (forge-get-repository :tracked?))
+                (me (zz-forge--username repo))
+                (topics (zz-forge--requested-reviews repo me)))
+      ;; `forge-insert-pullreqs' would list its own spec's topics; this
+      ;; section orders and caps them itself.
+      (forge--insert-topics 'pullreqs "Awaiting my review" topics)))
 
   (magit-add-section-hook 'magit-status-sections-hook
                           #'zz-forge-insert-requested-reviews
@@ -45,10 +81,11 @@ what puts the repository being worked in first."
           (nconc (nreverse pinned) (nreverse others)))
       topics))
 
-  (transient-define-suffix zz-forge-list-requested-reviews ()
+  ;; A plain command, not `transient-define-suffix': the menu entry below
+  ;; names it anyway, and that macro's argument parser rejected this form on
+  ;; some builds, which took every form after it in this block with it.
+  (defun zz-forge-list-requested-reviews ()
     "List pull-requests awaiting my review, across all tracked repositories."
-    :description "needs my review"
-    (declare (interactive-only nil))
     (interactive)
     (let* ((repo (forge-get-repository :tracked?))
            (id (and repo (oref repo id))))
@@ -73,5 +110,8 @@ what puts the repository being worked in first."
         (user-error "Cannot determine my login; set git variable `github.user'"))))
 
   ;; Appends into the shared "List" group, so every forge menu carries it.
-  (transient-append-suffix 'forge-dispatch 'forge-list-topics
-    '("l R" "needs my review" zz-forge-list-requested-reviews)))
+  ;; Demoted: a menu entry must not abort the rest of this block, which is
+  ;; how the status sections above were lost on Emacs builds that choke here.
+  (with-demoted-errors "zz-forge: cannot add the review-queue menu entry: %S"
+    (transient-append-suffix 'forge-dispatch 'forge-list-topics
+      '("l R" "needs my review" zz-forge-list-requested-reviews))))
