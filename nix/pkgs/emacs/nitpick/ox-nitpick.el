@@ -32,7 +32,7 @@
 ;; Required where they are used: a preview has no business loading a forge
 ;; client, and nothing but a submit needs the drift check.
 (declare-function nitpick-forge-submit "nitpick-forge" (review))
-(declare-function nitpick-drift-check "nitpick-drift" (&optional noerror))
+(declare-function nitpick-drift-check "nitpick-drift" (&optional noerror no-prompt))
 
 (defgroup nitpick-export nil
   "Posting an Org review document to a forge."
@@ -272,7 +272,10 @@ Delete that line to post it again on purpose."
   (require 'nitpick-forge)
   (require 'nitpick-drift)
   ;; Before the confirmation, so a stale review is stopped rather than offered.
-  (nitpick-drift-check)
+  ;; This one only reads the buffer and the worktree, and never asks which
+  ;; worktree: the driver's own check is what authoritatively compares against
+  ;; the forge, and it cannot be skipped or raced.
+  (nitpick-drift-check nil 'no-prompt)
   (let ((review (nitpick-export--check (nitpick-export-review))))
     (nitpick-export--confirm review)
     (let ((url (nitpick-forge-submit review)))

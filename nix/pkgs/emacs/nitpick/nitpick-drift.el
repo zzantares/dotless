@@ -314,16 +314,21 @@ nil.  PROMPT allows asking which worktree to compare against."
           (list (cons 'behind (nitpick-drift-behind prompt)))))
 
 ;;;###autoload
-(defun nitpick-drift-check (&optional noerror)
+(defun nitpick-drift-check (&optional noerror no-prompt)
   "Report whether this review document still matches the pull request's head.
 Unless NOERROR, signals when the document is behind that head, or when any
-comment is marked stale.
+comment is marked stale.  NO-PROMPT keeps it from asking which worktree to
+compare against, answering as though none were known.
 
-Called before a review is submitted, and the reason it refuses rather than
-warns: an anchor from an older commit is not merely rejected by the forge.  A
-line that still falls inside the new diff is accepted there, against whatever
-code now sits at that number - so an un-re-anchored review posts comments on
-the wrong lines, silently."
+This compares against a worktree, which knows nothing of a push until it is
+fetched.  What the pull request is really on is checked by the driver as it
+publishes - see `nitpick-forge--require-current\=' - so this is the early and
+cheap answer, not the authoritative one.
+
+It refuses rather than warns because an anchor from an older commit is not
+merely rejected by the forge.  A line that still falls inside the new diff is
+accepted there, against whatever code now sits at that number, so an
+un-re-anchored review posts comments on the wrong lines and says nothing."
   (interactive)
   ;; Markers first: they are read from the buffer, so a review already known to
   ;; be unfinished is refused without running git or asking for a worktree.
@@ -332,7 +337,7 @@ the wrong lines, silently."
     (when (and (not noerror) (> stale 0))
       (user-error "%d comment(s) marked stale: re-anchor them, or clear NITPICK_DRIFT"
                   stale))
-    (let* ((behind (nitpick-drift-behind (not noerror)))
+    (let* ((behind (nitpick-drift-behind (and (not noerror) (not no-prompt))))
            (status (append markers (list (cons 'behind behind)))))
       (when (and (not noerror) behind)
         (user-error "The pull request has moved to %s: run `nitpick-rebase' first"

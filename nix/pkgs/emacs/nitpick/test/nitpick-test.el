@@ -4009,7 +4009,10 @@ would; a captured one always carries the checkout it was read in."
       (should (equal (alist-get 'side thread) "LEFT")))))
 
 (defmacro nitpick-test--with-forge (&rest body)
-  "Run BODY with GraphQL stubbed, collecting calls into `nitpick-test--sent'."
+  "Run BODY with GraphQL stubbed, collecting calls into `nitpick-test--sent'.
+The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
+`nitpick-test--review-doc' names: a forge on another commit is exactly what
+`nitpick-forge--require-current' refuses."
   (declare (indent 0))
   `(let ((nitpick-test--sent nil))
      (nitpick-test--with-stubs
@@ -4017,10 +4020,14 @@ would; a captured one always carries the checkout it was read in."
            (lambda (query variables)
              (push (cons query variables) nitpick-test--sent)
              (if (string-match-p "repository(owner" query)
-                 '((repository . ((pullRequest . ((id . "PR_1") (headRefOid . "feedface"))))))
+                 `((repository . ((pullRequest . ((id . "PR_1")
+                                                  (headRefOid . ,nitpick-test--forge-head))))))
                '((addPullRequestReview
                   . ((pullRequestReview . ((url . "https://example/r/1") (state . "COMMENTED"))))))))))
        ,@body)))
+
+(defvar nitpick-test--forge-head "9f2c1ab"
+  "The commit the stubbed forge has its pull request on.")
 
 (defvar nitpick-test--sent nil
   "GraphQL (QUERY . VARIABLES) pairs the stubbed backend was handed.")
@@ -4045,9 +4052,9 @@ would; a captured one always carries the checkout it was read in."
       (let* ((vars (nitpick-test--mutation))
              (threads (alist-get 'threads vars)))
         (should (equal (alist-get 'pr vars) "PR_1"))
-        ;; the forge's head, not the document's: a stale anchor must be
-        ;; refused by GitHub rather than silently moved by us
-        (should (equal (alist-get 'oid vars) "feedface"))
+        ;; the head read from the forge, which `--require-current' has already
+        ;; made sure is the one the review was anchored on
+        (should (equal (alist-get 'oid vars) "9f2c1ab"))
         (should (equal (alist-get 'event vars) "REQUEST_CHANGES"))
         (should (equal (alist-get 'body vars) "Needs work."))
         ;; a vector, because `json-encode' would read a list of alists as one
@@ -4100,7 +4107,8 @@ would; a captured one always carries the checkout it was read in."
     (nitpick-test--capture-into src "the prose")
     (find-file doc)
     ;; the capture files under h.example, which has no driver of its own
-    (let ((nitpick-forge-drivers '(("h.example" . nitpick-forge-github-submit))))
+    (let ((nitpick-forge-drivers '(("h.example" . nitpick-forge-github-submit)))
+          (nitpick-test--forge-head "abc1234"))
       (nitpick-test--with-forge
         (nitpick-test--with-stubs
             ((yes-or-no-p (lambda (&rest _) t)))
@@ -4165,12 +4173,15 @@ would; a captured one always carries the checkout it was read in."
     (nitpick-test--with-stubs
         ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
          (nitpick-forge-gitea--request
-          (lambda (url _token payload)
-            (setq sent (list url payload))
-            '((html_url . "https://forge.test/o/r/pulls/9#issuecomment-3")))))
+          (lambda (url _token payload &optional method)
+            (if (equal method "GET")
+                '((head . ((sha . "aaaaaaa1111"))))
+              (setq sent (list url payload))
+              '((html_url . "https://forge.test/o/r/pulls/9#issuecomment-3"))))))
       (let ((url (nitpick-forge-gitea-submit
                   '((host . "git.gutimore.net") (repo . "gutimore/dotless")
-                    (pr . "9") (verdict . "APPROVE") (summary . "Nice.")
+                    (pr . "9") (head . "aaaaaaa1111")
+                    (verdict . "APPROVE") (summary . "Nice.")
                     (comments . (((path . "a.go") (line . 12) (start-line . 10)
                                   (side . "RIGHT") (body . "c"))))))))
         (should (equal url "https://forge.test/o/r/pulls/9#issuecomment-3")))
@@ -4187,7 +4198,11 @@ would; a captured one always carries the checkout it was read in."
     (nitpick-test--with-stubs
         ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
          (nitpick-forge-gitea--request
-          (lambda (_url _token p) (setq payload p) '((html_url . "u")))))
+          (lambda (_url _token p &optional method)
+            (if (equal method "GET")
+                '((head . ((sha . "aaaaaaa1111"))))
+              (setq payload p)
+              '((html_url . "u"))))))
       (nitpick-forge-gitea-submit
        '((host . "h") (repo . "o/r") (pr . "9") (verdict . "COMMENT")
          (summary . "") (comments . (((path . "a") (line . 1) (side . "RIGHT")
@@ -4520,6 +4535,101 @@ the forge is no safety net and this has to refuse before it posts."
     (should (string-match-p "nitpick-rebase" said))
     (should (string-match-p "2 stale" said))
     (should (string-match-p "1 addressed" said))))
+
+
+;;;; The forge's own head, checked as the review is published
+
+(ert-deftest nitpick-test-forge-requires-the-review-to-be-current ()
+  "The local check compares against a worktree, which knows nothing of a push
+until it is fetched.  This is the one that sees the pull request itself."
+  (let ((review '((repo . "o/r") (pr . "9") (head . "aaaaaaa1111"))))
+    ;; Same commit: nothing to say.
+    (should (nitpick-forge--require-current review "aaaaaaa1111"))
+    ;; Moved on: refused, naming both commits.
+    (let ((err (should-error (nitpick-forge--require-current review "bbbbbbb2222")
+                             :type 'user-error)))
+      (should (string-match-p "bbbbbbb" (error-message-string err)))
+      (should (string-match-p "aaaaaaa" (error-message-string err)))
+      (should (string-match-p "nitpick-rebase" (error-message-string err))))))
+
+(ert-deftest nitpick-test-forge-does-not-refuse-on-a-head-it-cannot-read ()
+  "A head nobody could read is not evidence that the review is stale."
+  (dolist (case '((nil "bbbbbbb2222") ("" "bbbbbbb2222")
+                  ("aaaaaaa1111" nil) ("aaaaaaa1111" "")))
+    (should (nitpick-forge--require-current
+             `((repo . "o/r") (pr . "9") (head . ,(nth 0 case)))
+             (nth 1 case)))))
+
+(ert-deftest nitpick-test-forge-github-refuses-a-review-the-pr-moved-past ()
+  "And posts nothing: the guard runs inside the publish path, before the write."
+  (let (posted)
+    (nitpick-test--with-stubs
+        ((nitpick--graphql
+          (lambda (query _vars)
+            (if (string-match-p "repository(owner" query)
+                '((repository . ((pullRequest . ((id . "PR_1")
+                                                 (headRefOid . "bbbbbbb2222"))))))
+              (setq posted t)
+              '((addPullRequestReview . ((pullRequestReview . ((url . "u")))))))))) 
+      (should-error (nitpick-forge-github-submit
+                     '((host . "github.com") (repo . "o/r") (pr . "9")
+                       (head . "aaaaaaa1111") (verdict . "COMMENT")
+                       (summary . "s") (comments . nil)))
+                    :type 'user-error)
+      (should-not posted))))
+
+(ert-deftest nitpick-test-forge-gitea-reads-the-head-before-it-posts ()
+  "One GET, and only on the request that publishes."
+  (let (calls)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitea--request
+          (lambda (url _token _payload &optional method)
+            (push (cons (or method "POST") url) calls)
+            (if (equal method "GET")
+                '((number . 9) (head . ((sha . "aaaaaaa1111"))))
+              '((html_url . "https://forge.test/c3"))))))
+      (should (equal (nitpick-forge-gitea-submit
+                      '((host . "git.gutimore.net") (repo . "gutimore/dotless")
+                        (pr . "9") (head . "aaaaaaa1111") (verdict . "COMMENT")
+                        (summary . "s") (comments . nil)))
+                     "https://forge.test/c3"))
+      (setq calls (nreverse calls))
+      ;; the describe-the-pull-request endpoint, then the create-review one
+      (should (equal (car (nth 0 calls)) "GET"))
+      (should (string-suffix-p "/pulls/9" (cdr (nth 0 calls))))
+      (should (equal (car (nth 1 calls)) "POST"))
+      (should (string-suffix-p "/pulls/9/reviews" (cdr (nth 1 calls)))))))
+
+(ert-deftest nitpick-test-forge-gitea-refuses-a-review-the-pr-moved-past ()
+  (let (posted)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitea--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitea--request
+          (lambda (_url _token _payload &optional method)
+            (if (equal method "GET")
+                '((head . ((sha . "bbbbbbb2222"))))
+              (setq posted t)
+              '((html_url . "u"))))))
+      (should-error (nitpick-forge-gitea-submit
+                     '((host . "git.gutimore.net") (repo . "gutimore/dotless")
+                       (pr . "9") (head . "aaaaaaa1111") (verdict . "COMMENT")
+                       (summary . "s") (comments . nil)))
+                    :type 'user-error)
+      (should-not posted))))
+
+(ert-deftest nitpick-test-submit-does-not-ask-which-worktree ()
+  "The driver's check is the authoritative one, so the local one stays quiet
+rather than prompting for a checkout to compare against."
+  (nitpick-test--in-review
+    (nitpick-test--with-stubs
+        ((yes-or-no-p (lambda (&rest _) t))
+         (nitpick-forge-submit (lambda (&rest _) "https://example/r/1"))
+         ;; This fixture is a buffer with no file behind it, and recording the
+         ;; submission saves one.
+         (save-buffer (lambda (&rest _) nil))
+         (read-directory-name (lambda (&rest _) (error "must not be asked"))))
+      (should (equal (nitpick-export-submit) "https://example/r/1")))))
 
 
 (provide 'nitpick-test)

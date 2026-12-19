@@ -301,12 +301,34 @@ You do not have to remember any of this. Three things tell you:
   silence when the document is current.
 - `nitpick-list` (`SPC g V l`) reports it too, since that is the key that opens
   the review to read it back.
-- Submitting refuses, naming the commit to re-anchor onto.
+- Submitting refuses, naming the commit to re-anchor onto - and refuses again
+  at the forge, against what the pull request is really on.
 
-What it compares against is the **worktree's** HEAD, so bring that to the pull
-request's head first with `nitpick-refresh`. A document with no
-`#+NITPICK_WORKTREE:` recorded is not quietly assumed current: opening it stays
-silent, and submitting asks which checkout to compare against.
+Two checks, because they answer different questions.
+
+The **local** one compares `#+NITPICK_HEAD:` against the worktree's HEAD. It is
+cheap and offline, so it is what runs on opening a document and early in a
+submit. It is also only as current as your last fetch: if the author pushes and
+you do not fetch, your checkout and the document still agree, and this check
+stays quiet while the pull request has moved on.
+
+The **forge** one closes that. Every driver calls
+`nitpick-forge--require-current` as it publishes, with the head it reads from
+the forge in the same breath, and refuses when the review was anchored on
+another commit:
+
+```
+gutimore/dotless#9 is on bbbbbbb, the review on aaaaaaa: fetch, then `nitpick-rebase'
+```
+
+It lives inside the publish path on purpose. No driver can forget it, and there
+is no window between checking and posting. It costs github.com nothing - the
+query that fetches the pull request's node id returns its head alongside - and
+Forgejo one extra GET, on the one request that writes.
+
+Because that check is authoritative, the local one never prompts for a worktree
+during a submit. A document with no `#+NITPICK_WORKTREE:` is simply not checked
+locally, rather than interrogating you about a checkout.
 
 The worktree is remembered in the document as `#+NITPICK_WORKTREE:` once named,
 since a review document names a repository and not a checkout of it.

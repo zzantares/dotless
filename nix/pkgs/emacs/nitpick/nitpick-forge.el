@@ -65,6 +65,28 @@ its host here against `nitpick-forge-gitea-submit'."
     (user-error "Nothing to post: the document has no comments and no summary"))
   review)
 
+(defun nitpick-forge--require-current (review forge-head)
+  "Signal unless REVIEW was anchored on FORGE-HEAD, the head the forge is on.
+Every driver calls this before it posts, with the head it reads from the forge
+in the same breath.  It is the only check that sees what the pull request is
+actually on: the local one compares the document against a worktree, which
+knows nothing of a push until it is fetched.
+
+It matters because the forge is no safety net.  An anchor outside the new diff
+is rejected there, but one still inside it is accepted against whatever code
+now sits at that line number, and the comment lands on something unrelated
+with nothing said."
+  (let ((head (alist-get 'head review)))
+    (when (and head forge-head
+               (not (string-empty-p head))
+               (not (string-empty-p forge-head))
+               (not (equal head forge-head)))
+      (user-error "%s#%s is on %s, the review on %s: fetch, then `nitpick-rebase'"
+                  (alist-get 'repo review) (alist-get 'pr review)
+                  (substring forge-head 0 (min 7 (length forge-head)))
+                  (substring head 0 (min 7 (length head))))))
+  review)
+
 ;;;; GitHub
 
 (defun nitpick-forge-github--pull-request (owner name number)
@@ -106,6 +128,8 @@ between two comments."
   (let* ((repo (nitpick-forge--split-repo (alist-get 'repo review)))
          (number (string-to-number (alist-get 'pr review)))
          (pr (nitpick-forge-github--pull-request (car repo) (cdr repo) number))
+         ;; Free: that query reads the head alongside the node id.
+         (_ (nitpick-forge--require-current review (cdr pr)))
          (body (or (alist-get 'summary review) ""))
          (threads (apply #'vector
                          (mapcar #'nitpick-forge-github--thread
@@ -169,20 +193,34 @@ posted on the line it ends at."
       (new_position . ,(if left 0 line))
       (old_position . ,(if left line 0)))))
 
+(defun nitpick-forge-gitea--pull-url (host owner name pr)
+  "Return the endpoint describing PR of OWNER/NAME on HOST."
+  (format "https://%s/api/v1/repos/%s/%s/pulls/%s" host owner name pr))
+
 (defun nitpick-forge-gitea--url (host owner name pr)
   "Return the create-review endpoint for PR of OWNER/NAME on HOST."
-  (format "https://%s/api/v1/repos/%s/%s/pulls/%s/reviews" host owner name pr))
+  (concat (nitpick-forge-gitea--pull-url host owner name pr) "/reviews"))
 
-(defun nitpick-forge-gitea--request (url token payload)
-  "POST PAYLOAD to URL as TOKEN; return the parsed body.
+(defun nitpick-forge-gitea--head (host owner name pr token)
+  "Return the commit PR of OWNER/NAME on HOST is on, or nil.
+Nil rather than an error when the API answers without one: a head that cannot
+be read is not evidence that the review is stale."
+  (let ((answer (nitpick-forge-gitea--request
+                 (nitpick-forge-gitea--pull-url host owner name pr)
+                 token nil "GET")))
+    (alist-get 'sha (alist-get 'head answer))))
+
+(defun nitpick-forge-gitea--request (url token payload &optional method)
+  "Send PAYLOAD to URL as TOKEN by METHOD (POST by default); return the body.
 Signals on any status the API does not call success, with what it said, so a
 rejected review is never reported as a published one."
-  (let* ((url-request-method "POST")
+  (let* ((url-request-method (or method "POST"))
          (url-request-extra-headers
           `(("Content-Type" . "application/json")
             ("Accept" . "application/json")
             ("Authorization" . ,(concat "token " token))))
-         (url-request-data (encode-coding-string (json-encode payload) 'utf-8))
+         (url-request-data (and payload
+                                (encode-coding-string (json-encode payload) 'utf-8)))
          (buffer (url-retrieve-synchronously url t)))
     (unless buffer (error "No answer from %s" url))
     (unwind-protect
@@ -215,9 +253,12 @@ an event, so the review is published as a unit."
                                 (mapcar #'nitpick-forge-gitea--comment
                                         (alist-get 'comments review))))
             ,@(unless (string-empty-p body) `((body . ,body)))))
-         (answer (nitpick-forge-gitea--request
-                  url (nitpick-forge-gitea--token host) payload)))
-    (alist-get 'html_url answer)))
+         (token (nitpick-forge-gitea--token host)))
+    ;; One extra GET, and only here: this is the request that publishes.
+    (nitpick-forge--require-current
+     review (nitpick-forge-gitea--head host (car repo) (cdr repo)
+                                       (alist-get 'pr review) token))
+    (alist-get 'html_url (nitpick-forge-gitea--request url token payload))))
 
 ;;;; Dispatch
 
