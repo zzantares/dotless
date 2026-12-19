@@ -27,6 +27,11 @@ rec {
     # Stacked PRs with `gh stack`; ships with the extension (github/gh-stack).
     # Its non-interactive flags matter: bare `view`/`submit` block on a TUI.
     gh-stack = "${pkgs.gh-stack}/share/skills/gh-stack/gh-stack";
+    # Records one learning tip into the user's org file; `ousterhout` reads them
+    # back and applies them. Both drive the `nit` CLI (nix/pkgs/nit), which every
+    # preset that enables an agent also installs.
+    nit = ./skills/nit;
+    ousterhout = ./skills/ousterhout;
     # ASD-STE100 Simplified Technical English, from the pinned SimpleEnglish input.
     simple-english = "${inputs.simple-english}/skills/simple-english";
   };

@@ -590,6 +590,10 @@ in
   # `git diff | nitpick' - the shell front end for the emacs package above.
   nitpick-cli = final.callPackage ./../pkgs/nitpick-cli { };
 
+  # `nit' - the learning-tip store the `nit' / `ousterhout' skills write to and
+  # read back. Unrelated to nitpick, which reviews a diff.
+  nit = final.callPackage ./../pkgs/nit { };
+
   tea-dash = final.callPackage ./../pkgs/tea-dash { };
 
   rust-batteries = final.callPackage ./../pkgs/rust-batteries { };

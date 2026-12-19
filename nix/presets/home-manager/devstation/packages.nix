@@ -25,6 +25,9 @@
       man-pages-posix
       latex-with-packages # needed for org-export commands in emacs
       libfaketime
+      # The store behind the `nit' / `ousterhout' skills; also the user's own
+      # way into the file, by hand or from org-capture.
+      nit
       pass # TODO check out bitwarden-cli?
       pre-commit
 

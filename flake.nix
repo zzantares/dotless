@@ -187,6 +187,7 @@
                 android-avd
                 kotlin-lsp
                 linear-cli
+                nit
                 nitpick-cli
                 pr-tools
                 zed-editor
