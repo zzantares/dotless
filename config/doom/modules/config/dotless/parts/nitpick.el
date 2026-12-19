@@ -26,7 +26,10 @@
   (require 'nitpick-org nil t)
   ;; `nitpick-rebase' after the author pushes; the submit path requires it
   ;; itself, for the stale check it will not post without.
-  (require 'nitpick-drift nil t)
+  (when (require 'nitpick-drift nil t)
+    ;; Say so on opening a review the pull request has moved past, rather than
+    ;; leaving it to be discovered by a refused submit.
+    (nitpick-drift-notify-mode 1))
 
   ;; the changed-file pane; a second feature, and nix ships no autoloads
   (when (require 'nitpick-tree nil t)

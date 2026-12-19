@@ -261,14 +261,36 @@ any remain."
              (substring new 0 (min 7 (length new))) moved stale
              (if (> already 0) (format ", %d already there" already) ""))))
 
-;;;###autoload
-(defun nitpick-drift-check (&optional noerror)
-  "Report whether this review document still matches the pull request's head.
-Signals when any comment is marked stale, unless NOERROR.  Called before a
-review is submitted, because a stale anchor is either refused by the forge or,
-worse, accepted against the wrong lines."
-  (interactive)
-  (let ((stale 0) (old 0) (head (nitpick-drift--document-head)))
+(defun nitpick-drift--worktree-noprompt (_review)
+  "Return the worktree recorded in this document, without asking for one."
+  (let ((nitpick-drift-worktree-functions nil))
+    (ignore-errors
+      (save-excursion
+        (goto-char (point-min))
+        (when (re-search-forward "^#\\+NITPICK_WORKTREE:\\(.*\\)$" nil t)
+          (let ((dir (string-trim (match-string 1))))
+            (and (not (string-empty-p dir)) (file-directory-p dir) dir)))))))
+
+(defun nitpick-drift-behind (&optional prompt)
+  "Return the commit this document is behind, or nil when it is current.
+The worktree's HEAD is what it is compared against, so bring that to the pull
+request's head first - `nitpick-refresh'.  Without PROMPT, a document with no
+`#+NITPICK_WORKTREE:' answers nil rather than asking for one."
+  (let* ((review (progn (require 'ox-nitpick) (nitpick-export-review)))
+         (root (if prompt
+                   (nitpick-drift--worktree review)
+                 (nitpick-drift--worktree-noprompt review))))
+    (when root
+      (let ((head (ignore-errors (nitpick-drift--document-head)))
+            (now (nitpick-drift--head root)))
+        (and head now (not (string-empty-p now)) (not (equal head now)) now)))))
+
+(defun nitpick-drift--markers ()
+  "Count what the entries of this document are marked, without touching git.
+Keys: `stale', `addressed', and `off-head' - those not pinned to the
+document's own head."
+  (let ((stale 0) (addressed 0) (off-head 0)
+        (head (nitpick-drift--document-head)))
     (save-excursion
       (org-map-entries
        (lambda ()
@@ -276,17 +298,96 @@ worse, accepted against the wrong lines."
            ;; Only `stale' blocks.  The `nitpick-rebase' skill marks a comment
            ;; the author has since dealt with `addressed', which is a note on a
            ;; finished review, not an anchor nobody has checked.
-           (when (equal (org-entry-get nil "NITPICK_DRIFT") "stale")
-             (setq stale (1+ stale)))
+           (pcase (org-entry-get nil "NITPICK_DRIFT")
+             ("stale" (setq stale (1+ stale)))
+             ("addressed" (setq addressed (1+ addressed))))
            (unless (equal (org-entry-get nil "NITPICK_COMMIT") head)
-             (setq old (1+ old)))))))
+             (setq off-head (1+ off-head)))))))
+    (list (cons 'stale stale) (cons 'addressed addressed)
+          (cons 'off-head off-head))))
+
+(defun nitpick-drift-status (&optional prompt)
+  "Return what has drifted in this review document, as an alist.
+`nitpick-drift--markers' plus `behind', the commit the document is behind, or
+nil.  PROMPT allows asking which worktree to compare against."
+  (append (nitpick-drift--markers)
+          (list (cons 'behind (nitpick-drift-behind prompt)))))
+
+;;;###autoload
+(defun nitpick-drift-check (&optional noerror)
+  "Report whether this review document still matches the pull request's head.
+Unless NOERROR, signals when the document is behind that head, or when any
+comment is marked stale.
+
+Called before a review is submitted, and the reason it refuses rather than
+warns: an anchor from an older commit is not merely rejected by the forge.  A
+line that still falls inside the new diff is accepted there, against whatever
+code now sits at that number - so an un-re-anchored review posts comments on
+the wrong lines, silently."
+  (interactive)
+  ;; Markers first: they are read from the buffer, so a review already known to
+  ;; be unfinished is refused without running git or asking for a worktree.
+  (let* ((markers (nitpick-drift--markers))
+         (stale (alist-get 'stale markers)))
     (when (and (not noerror) (> stale 0))
-      (user-error "%d comment(s) marked stale: `nitpick-rebase', or clear NITPICK_DRIFT"
+      (user-error "%d comment(s) marked stale: re-anchor them, or clear NITPICK_DRIFT"
                   stale))
-    (when (called-interactively-p 'interactive)
-      (message "%s: %d stale, %d not on the document's head"
-               (substring head 0 (min 7 (length head))) stale old))
-    (list (cons 'stale stale) (cons 'off-head old))))
+    (let* ((behind (nitpick-drift-behind (not noerror)))
+           (status (append markers (list (cons 'behind behind)))))
+      (when (and (not noerror) behind)
+        (user-error "The pull request has moved to %s: run `nitpick-rebase' first"
+                    (substring behind 0 (min 7 (length behind)))))
+      (when (called-interactively-p 'interactive)
+        (message "%s" (nitpick-drift--describe status)))
+      status)))
+
+(defun nitpick-drift--describe (status)
+  "Return a one-line reading of STATUS."
+  (let ((behind (alist-get 'behind status))
+        (stale (alist-get 'stale status))
+        (addressed (alist-get 'addressed status)))
+    (concat
+     (if behind
+         (format "Behind %s - `nitpick-rebase' to re-anchor"
+                 (substring behind 0 (min 7 (length behind))))
+       "On the pull request's head")
+     (when (> stale 0) (format "; %d stale" stale))
+     (when (> addressed 0) (format "; %d addressed" addressed)))))
+
+;;;###autoload
+(defun nitpick-drift-report ()
+  "Say whether this review document has drifted, without ever signalling.
+Quiet when it is current, and quiet when there is no worktree recorded to
+compare against: this runs on opening a document, where a prompt would be an
+ambush and an error would be worse."
+  (interactive)
+  (when (derived-mode-p 'org-mode)
+    (let ((status (ignore-errors (nitpick-drift-status nil))))
+      (when (and status (or (alist-get 'behind status)
+                            (> (alist-get 'stale status) 0)))
+        (message "%s" (nitpick-drift--describe status))))))
+
+(defun nitpick-drift--report-on-open ()
+  "Report drift when the file just opened is a review document."
+  (when (and buffer-file-name
+             (string-prefix-p (file-name-as-directory
+                               (expand-file-name
+                                (if (boundp 'nitpick-org-directory)
+                                    (symbol-value 'nitpick-org-directory)
+                                  "~/Documents/org/nitpick")))
+                              (expand-file-name buffer-file-name)))
+    (nitpick-drift-report)))
+
+;;;###autoload
+(define-minor-mode nitpick-drift-notify-mode
+  "Say so on opening a review document the pull request has moved past.
+Opt-in, like the rest of nitpick's defaults: it adds one `git rev-parse' to
+opening a file under `nitpick-org-directory', and nothing else."
+  :global t
+  :group 'nitpick-drift
+  (if nitpick-drift-notify-mode
+      (add-hook 'find-file-hook #'nitpick-drift--report-on-open)
+    (remove-hook 'find-file-hook #'nitpick-drift--report-on-open)))
 
 (provide 'nitpick-drift)
 ;;; nitpick-drift.el ends here

@@ -3584,17 +3584,19 @@ worked out before another buffer is switched to - which is where it lands."
   (let ((text (nitpick-org--preamble '((host . "git.gutimore.net")
                                        (repo . "gutimore/dotless")
                                        (number . 99) (base . "master")
-                                       (head . "deadbeef")))))
+                                       (head . "deadbeef") (root . "/tmp/wt")))))
     (should (string-match-p "^#\\+NITPICK_HOST: git\\.gutimore\\.net$" text))
     (should (string-match-p "^#\\+NITPICK_REPO: gutimore/dotless$" text))
     (should (string-match-p "^#\\+NITPICK_PR: 99$" text))
     (should (string-match-p "^#\\+NITPICK_BASE: master$" text))
-    (should (string-match-p "^#\\+NITPICK_HEAD: deadbeef$" text))))
+    (should (string-match-p "^#\\+NITPICK_HEAD: deadbeef$" text))
+    ;; The checkout the comments were read in, so drift can be noticed later
+    (should (string-match-p "^#\\+NITPICK_WORKTREE: /tmp/wt$" text))))
 
 (ert-deftest nitpick-test-org-seeds-a-preamble-only-once ()
   "Re-capturing into a document must not stack a second preamble on it."
   (let ((ctx '((host . "github.com") (repo . "o/r") (number . 7)
-               (base . "main") (head . "abc1234"))))
+               (base . "main") (head . "abc1234") (root . "/tmp/wt"))))
     (with-temp-buffer
       (nitpick-org--ensure-preamble ctx)
       (nitpick-org--ensure-preamble ctx)
@@ -3866,6 +3868,15 @@ behind."
      (org-mode)
      ,@body))
 
+(defmacro nitpick-test--answering-worktree (dir &rest body)
+  "Run BODY answering DIR when asked which worktree to compare against.
+`nitpick-test--review-doc' records none, the way a hand-written document
+would; a captured one always carries the checkout it was read in."
+  (declare (indent 1))
+  `(nitpick-test--with-stubs
+       ((read-directory-name (lambda (&rest _) ,dir)))
+     ,@body))
+
 (ert-deftest nitpick-test-export-reads-the-forge-off-the-keywords ()
   "The host picks the driver, so it has to survive the round trip."
   (nitpick-test--in-review
@@ -4062,11 +4073,12 @@ behind."
 (ert-deftest nitpick-test-export-submit-asks-before-publishing ()
   "A published review is not something the forge lets you take back."
   (nitpick-test--in-review
-    (nitpick-test--with-forge
-      (nitpick-test--with-stubs
-          ((yes-or-no-p (lambda (&rest _) nil)))
-        (should-error (nitpick-export-submit) :type 'user-error)
-        (should-not (nitpick-test--mutation))))))
+    (nitpick-test--answering-worktree temporary-file-directory
+      (nitpick-test--with-forge
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) nil)))
+          (should-error (nitpick-export-submit) :type 'user-error)
+          (should-not (nitpick-test--mutation)))))))
 
 (ert-deftest nitpick-test-export-submit-will-not-post-the-same-review-twice ()
   "Reading a finished review must not republish it."
@@ -4075,11 +4087,12 @@ behind."
                             "#+NITPICK_VERDICT: REQUEST_CHANGES\n#+NITPICK_SUBMITTED: [2026-12-19 Sat] https://example/r/1\n"
                             nitpick-test--review-doc))
     (org-mode)
-    (nitpick-test--with-forge
-      (nitpick-test--with-stubs
-          ((yes-or-no-p (lambda (&rest _) t)))
-        (should-error (nitpick-export-submit) :type 'user-error)
-        (should-not (nitpick-test--mutation))))))
+    (nitpick-test--answering-worktree temporary-file-directory
+      (nitpick-test--with-forge
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) t)))
+          (should-error (nitpick-export-submit) :type 'user-error)
+          (should-not (nitpick-test--mutation)))))))
 
 (ert-deftest nitpick-test-export-submit-records-what-it-posted ()
   "The record is what makes the refusal above possible, so it must be written."
@@ -4377,7 +4390,21 @@ says, not about line numbers, so neither is remapped."
     (end-of-line)
     (insert "\n:NITPICK_DRIFT: addressed")
     (should (equal (alist-get 'stale (nitpick-drift-check t)) 0))
-    (should (nitpick-drift-check))))
+    (nitpick-test--answering-worktree temporary-file-directory
+      (should (nitpick-drift-check)))))
+
+(ert-deftest nitpick-test-drift-check-refuses-stale-without-touching-git ()
+  "The cheap local answer comes first: a review already known to be unfinished
+is refused without running git, and without asking which checkout to run it in."
+  (nitpick-test--in-review
+    (goto-char (point-min))
+    (search-forward ":NITPICK_COMMIT:")
+    (end-of-line)
+    (insert "\n:NITPICK_DRIFT: stale")
+    (nitpick-test--with-stubs
+        ((read-directory-name (lambda (&rest _) (error "must not be asked")))
+         (nitpick-drift--git (lambda (&rest _) (error "must not run git"))))
+      (should-error (nitpick-drift-check) :type 'user-error))))
 
 (ert-deftest nitpick-test-export-skips-a-comment-already-addressed ()
   "Its anchor is on lines that no longer exist, and the point is moot."
@@ -4397,6 +4424,102 @@ says, not about line numbers, so neither is remapped."
     (insert "#+TITLE: no head\n")
     (org-mode)
     (should-error (nitpick-drift-check t) :type 'user-error)))
+
+
+;;;; Being told the review has drifted
+
+(ert-deftest nitpick-test-drift-sees-a-document-behind-the-worktree ()
+  "The whole point: the author pushed and nobody has re-anchored yet."
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root)))
+      (with-temp-file file (insert (nitpick-test--review-document root old)))
+      (find-file file)
+      (unwind-protect
+          (progn
+            (should (equal (nitpick-drift-behind) new))
+            (should (equal (alist-get 'behind (nitpick-drift-status)) new)))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-drift-is-quiet-about-a-current-document ()
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root)))
+      (with-temp-file file (insert (nitpick-test--review-document root new)))
+      (find-file file)
+      (unwind-protect (should-not (nitpick-drift-behind))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-drift-does-not-ask-for-a-worktree-to-report ()
+  "Opening a document must not ambush you with a prompt."
+  (nitpick-test--in-review
+    (nitpick-test--with-stubs
+        ((read-directory-name (lambda (&rest _) (error "must not be asked"))))
+      (should-not (nitpick-drift-behind))
+      (should-not (alist-get 'behind (nitpick-drift-status))))))
+
+(ert-deftest nitpick-test-submit-refuses-a-document-behind-the-head ()
+  "A line still inside the new diff is accepted against the wrong code, so
+the forge is no safety net and this has to refuse before it posts."
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root))
+          (posted nil))
+      (with-temp-file file (insert (nitpick-test--review-document root old)))
+      (find-file file)
+      (unwind-protect
+          (nitpick-test--with-stubs
+              ((yes-or-no-p (lambda (&rest _) t))
+               (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
+            (let ((err (should-error (nitpick-export-submit) :type 'user-error)))
+              (should (string-match-p "nitpick-rebase" (error-message-string err))))
+            (should-not posted))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-submit-goes-ahead-once-the-document-is-current ()
+  (nitpick-test--with-repo
+    (let ((file (expand-file-name "review.org" root))
+          (posted nil))
+      (with-temp-file file (insert (nitpick-test--review-document root new)))
+      (find-file file)
+      (unwind-protect
+          (nitpick-test--with-stubs
+              ((yes-or-no-p (lambda (&rest _) t))
+               (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
+            (should (equal (nitpick-export-submit) "https://u"))
+            (should posted))
+        (set-buffer-modified-p nil)
+        (kill-buffer)))))
+
+(ert-deftest nitpick-test-drift-report-never-signals ()
+  "It runs from `find-file-hook', where an error would break opening a file."
+  (with-temp-buffer
+    (insert "#+TITLE: not a review at all\n")
+    (org-mode)
+    (should-not (nitpick-drift-report)))
+  (with-temp-buffer
+    (fundamental-mode)
+    (should-not (nitpick-drift-report))))
+
+(ert-deftest nitpick-test-drift-notify-mode-hooks-opening-a-file ()
+  (unwind-protect
+      (progn
+        (nitpick-drift-notify-mode 1)
+        (should (memq #'nitpick-drift--report-on-open find-file-hook))
+        (nitpick-drift-notify-mode -1)
+        (should-not (memq #'nitpick-drift--report-on-open find-file-hook)))
+    (nitpick-drift-notify-mode -1)))
+
+(ert-deftest nitpick-test-drift-describes-what-it-found ()
+  (should (string-match-p "\\`On the pull request's head\\'"
+                          (nitpick-drift--describe
+                           '((stale . 0) (addressed . 0) (behind)))))
+  (let ((said (nitpick-drift--describe
+               '((stale . 2) (addressed . 1) (behind . "abcdef1234")))))
+    (should (string-match-p "Behind abcdef1" said))
+    (should (string-match-p "nitpick-rebase" said))
+    (should (string-match-p "2 stale" said))
+    (should (string-match-p "1 addressed" said))))
 
 
 (provide 'nitpick-test)

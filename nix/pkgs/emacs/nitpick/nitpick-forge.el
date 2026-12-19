@@ -116,11 +116,11 @@ between two comments."
                addPullRequestReview(input:{pullRequestId:$pr,commitOID:$oid,
                  body:$body,event:$event,threads:$threads}){
                  pullRequestReview { url state } } }")
-         ;; The document's head is what the anchors were written against; the
-         ;; forge's is where they have to land. They differ after a push, which
-         ;; is `nitpick-rebase''s business - here the forge's wins, so a line
-         ;; outside the current diff is refused by GitHub rather than
-         ;; misplaced by us.
+         ;; The anchors were written against the document's head; they have to
+         ;; land on the forge's. A line outside the new diff is refused here,
+         ;; but one still inside it is accepted against whatever code now sits
+         ;; at that number - so `nitpick-drift-check' refuses to get this far
+         ;; with a document the pull request has moved past.
          (vars `((pr . ,(car pr)) (oid . ,(cdr pr))
                  (event . ,(alist-get 'verdict review))
                  (threads . ,threads)

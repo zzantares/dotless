@@ -39,6 +39,7 @@
 (declare-function nitpick--comment-target "nitpick" (beg end))
 (declare-function nitpick--pr-ctx "nitpick" (&optional root))
 (declare-function nitpick--remote "nitpick" ())
+(declare-function nitpick-drift-report "nitpick-drift" ())
 
 (defgroup nitpick-org nil
   "Pull request reviews kept as Org documents."
@@ -159,10 +160,16 @@ the pull request is believed over anything guessed from git."
                   "#+NITPICK_PR: %s\n"
                   "#+NITPICK_BASE: %s\n"
                   "#+NITPICK_HEAD: %s\n"
+                  ;; The checkout the comments were read in.  Recorded here
+                  ;; because the capture knows it and nothing downstream does:
+                  ;; it is what `nitpick-drift' compares against to notice the
+                  ;; author has pushed.
+                  "#+NITPICK_WORKTREE: %s\n"
                   "#+NITPICK_VERDICT: COMMENT\n")
           (alist-get 'repo ctx) (alist-get 'number ctx)
           (alist-get 'host ctx) (alist-get 'repo ctx) (alist-get 'number ctx)
-          (alist-get 'base ctx) (alist-get 'head ctx)))
+          (alist-get 'base ctx) (alist-get 'head ctx)
+          (directory-file-name (alist-get 'root ctx))))
 
 (defun nitpick-org--ensure-preamble (ctx)
   "Insert the preamble for CTX into the current buffer unless it has one."
@@ -323,7 +330,10 @@ document: there is nothing to read in one."
     (unless (file-exists-p file)
       (user-error "No review drafted for %s#%s yet"
                   (alist-get 'repo ctx) (alist-get 'number ctx)))
-    (find-file file)))
+    (find-file file)
+    ;; Say so here rather than waiting for a submit to refuse: this is the key
+    ;; you press to read the review back.
+    (when (require 'nitpick-drift nil t) (nitpick-drift-report))))
 
 (provide 'nitpick-org)
 ;;; nitpick-org.el ends here

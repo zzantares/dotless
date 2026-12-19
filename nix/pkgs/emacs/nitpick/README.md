@@ -34,6 +34,7 @@ to, so switching the default takes nothing away.
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
 | `nitpick-export-submit` | Publish the review document to the forge it names (`C-c C-e n s`) |
 | `nitpick-drift-check` | Report how much of the review no longer matches that head |
+| `nitpick-drift-report` | Say so if it has drifted, without ever signalling |
 | `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
 | `nitpick-gh-list` | List that pending review's drafts, flagging outdated ones |
 | `nitpick-gh-submit` | Publish that pending review |
@@ -217,8 +218,10 @@ document needs no worktree: it may have been written against a patch.
 
 The commit the threads land on is the **forge's** head, not the
 `#+NITPICK_HEAD:` the comments were written against. When those differ the
-author has pushed, and a line outside the current diff is then refused by the
-forge rather than quietly moved by us. Re-anchoring is `nitpick-rebase`'s job.
+author has pushed, and the forge is no safety net: a line outside the new diff
+is refused, but a line still inside it is accepted against whatever code now
+sits at that number. So the submit path refuses outright when the document is
+behind - see below.
 
 Forgejo, Gitea and Codeberg share one API, and its create-review endpoint takes
 the batch the same way, so they share a driver. Three differences from GitHub
@@ -284,9 +287,26 @@ Three states, and what each means to a submit:
 | `addressed` | Skipped, and counted in the preview - the author already dealt with it |
 | `stale` | Refused, until it is re-pinned or the marker is cleared by hand |
 
-`nitpick-drift-check` runs from the submit action, not only on demand: a stale
-anchor is either refused by the forge or, worse, accepted against the wrong
-lines.
+`nitpick-drift-check` runs from the submit action, and **refuses** rather than
+warns, on either of two counts: the document is behind the pull request's head,
+or a comment is marked stale. Refusing is the point - an anchor from an older
+commit is not reliably rejected by the forge. A line that still falls inside
+the new diff is accepted there, against whatever code now sits at that number,
+so an un-re-anchored review posts comments on the wrong lines and says nothing.
+
+You do not have to remember any of this. Three things tell you:
+
+- Opening a review document reports it, when `nitpick-drift-notify-mode` is on
+  (dotless turns it on). One `git rev-parse` per review document opened, and
+  silence when the document is current.
+- `nitpick-list` (`SPC g V l`) reports it too, since that is the key that opens
+  the review to read it back.
+- Submitting refuses, naming the commit to re-anchor onto.
+
+What it compares against is the **worktree's** HEAD, so bring that to the pull
+request's head first with `nitpick-refresh`. A document with no
+`#+NITPICK_WORKTREE:` recorded is not quietly assumed current: opening it stays
+silent, and submitting asks which checkout to compare against.
 
 The worktree is remembered in the document as `#+NITPICK_WORKTREE:` once named,
 since a review document names a repository and not a checkout of it.
