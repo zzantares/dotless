@@ -68,3 +68,37 @@ files might be at different locations."
 
 (advice-add 'magit-checkout :after #'zz-projectile-invalidate-cache)
 (advice-add 'magit-branch-and-checkout :after #'zz-projectile-invalidate-cache)
+
+(defun zz-forge--pullreq-at-point ()
+  "Return the pull-request at point, with the repository it belongs to.
+Works in the status buffer's PR sections and in any topic list, the review
+queue included, where each row carries its own repository."
+  (let* ((pullreq (forge-current-pullreq t))
+         (repo (forge-get-repository pullreq)))
+    (list pullreq repo)))
+
+(defun zz-forge-review-this-pullreq ()
+  "Check out the pull-request at point in a sibling worktree, and read it there.
+What `forge-checkout-worktree' does, for the PR the point is on and in its
+own repository: the review queue lists several, and its `default-directory'
+is \"/\", where git refuses to add a worktree."
+  (interactive)
+  (pcase-let* ((`(,pullreq ,repo) (zz-forge--pullreq-at-point))
+               (worktree (or (forge-get-worktree repo)
+                             (user-error "No clone of %s is known to Forge"
+                                         (oref repo slug))))
+               (default-directory worktree))
+    (forge-checkout-worktree
+     (funcall forge-checkout-worktree-read-directory-function pullreq)
+     (oref pullreq id))))
+
+(defun zz-forge-nitpick-this-pullreq ()
+  "Read the pull-request at point in the `nitpick-tree' pane, unchecked out.
+`nitpick-pr' reads the diff with `gh', so this is GitHub only; elsewhere
+check the pull-request out instead."
+  (interactive)
+  (pcase-let ((`(,pullreq ,repo) (zz-forge--pullreq-at-point)))
+    (unless (forge-github-repository-p repo)
+      (user-error "%s is not on GitHub; check the pull-request out instead"
+                  (oref repo slug)))
+    (nitpick-pr (format "%s#%s" (oref repo slug) (oref pullreq number)))))

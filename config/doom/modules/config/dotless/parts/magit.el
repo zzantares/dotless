@@ -67,6 +67,11 @@
   (map! :leader :prefix "g"
         (:prefix ("V" . "review")
          :desc "Tree of changed files"     :m "t" #'nitpick-tree
+         ;; The two keys for the PR the point is on - a row of the review
+         ;; queue, or of a status buffer's PR sections. `SPC g w' asks which
+         ;; pull-request; these two never do.
+         :desc "PR at point to a worktree" :m "w" #'zz-forge-review-this-pullreq
+         :desc "PR at point, no checkout"  :m "P" #'zz-forge-nitpick-this-pullreq
          ;; Reads a PR with no checkout; the first `o' in the pane makes one.
          :desc "Review a PR by URL"        :m "p" #'nitpick-pr
          ;; Two revisions, neither of them checked out - a colleague's branch
