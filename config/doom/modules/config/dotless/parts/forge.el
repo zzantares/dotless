@@ -109,6 +109,14 @@ what puts the repository being worked in first."
             (transient-setup 'forge-topics-menu))
         (user-error "Cannot determine my login; set git variable `github.user'"))))
 
+  ;; Forge ships these two behind `forge-add-default-bindings', which Doom
+  ;; turns off under `evil +everywhere': that flag also binds N in
+  ;; `magit-mode-map', where evil wants search-previous. Menu rows collide
+  ;; with no keymap, so take them back: `f n' and `F n' in a magit buffer.
+  (with-demoted-errors "zz-forge: cannot add the pull entries: %S"
+    (transient-append-suffix 'magit-fetch "m" '("n" forge-pull))
+    (transient-append-suffix 'magit-pull  "m" '("n" forge-pull)))
+
   ;; Appends into the shared "List" group, so every forge menu carries it.
   ;; Demoted: a menu entry must not abort the rest of this block, which is
   ;; how the status sections above were lost on Emacs builds that choke here.

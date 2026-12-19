@@ -50,6 +50,7 @@
   (map! :leader :prefix "g" :desc "Diff buffer file" :m "d" #'magit-diff-buffer-file)
   (map! :leader :prefix "g" :desc "Push a branch" :m "P" #'magit-push)
   (map! :leader :prefix "g" :desc "Pull a branch" :m "p" #'magit-pull)
+  (map! :leader :prefix "g" :desc "Pull forge topics" :m "f" #'forge-pull)
   (map! :leader :prefix "g" :desc "PR to worktree" :m "w" #'forge-checkout-worktree)
   (map! :leader :prefix "g" (:prefix "W" :desc "Delete worktree" :m "k" #'magit-worktree-delete))
   (map! :leader :prefix "g" (:prefix "W" :desc "Move worktree" :m "m" #'magit-worktree-move))
