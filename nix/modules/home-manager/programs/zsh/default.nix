@@ -43,6 +43,26 @@ in
     install -m644 "${config.xdg.configHome}/fzf/colors-$mode" ${lib.escapeShellArg "${config.xdg.configHome}/fzf/colors-active"}
   '';
 
+  # compaudit runs at switch time, not per shell: oh-my-zsh calls it before the
+  # plugin files append their own fpath entries, so the per-shell check cannot
+  # see them. It needs an interactive shell to get the final fpath. /nix/store
+  # is group-writable by design, so it is filtered as the one expected hit.
+  # After linkGeneration so it reads this generation's .zshrc, not the last one.
+  home.activation.zshCompletionAudit = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
+    if [[ ! -v DRY_RUN ]]; then
+      insecureDirs=$(
+        ${pkgs.coreutils}/bin/timeout 30 ${config.programs.zsh.package}/bin/zsh -ic \
+          'autoload -Uz compaudit; compaudit' 2>/dev/null \
+          | ${pkgs.gnugrep}/bin/grep -vFx /nix/store || true
+      )
+      if [[ -n "$insecureDirs" ]]; then
+        warnEcho "Completions load from directories that group or others can write:"
+        warnEcho "$insecureDirs"
+        warnEcho "Fix with: chmod g-w,o-w <dir>"
+      fi
+    fi
+  '';
+
   # oh-my-zsh guards its zcompdump zcompile with a lock directory. A shell
   # killed mid-compile orphans it, and zrecompile is then skipped forever.
   home.activation.zshCompdumpLock = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
@@ -146,12 +166,22 @@ in
       ];
     };
 
+    # ZSH_AUTOSUGGEST_MANUAL_REBIND stops zsh-autosuggestions re-wrapping every
+    # ZLE widget before every prompt; everything here binds during .zshrc, so
+    # one wrap at the first prompt covers it.
+    # ZSH_DISABLE_COMPFIX skips oh-my-zsh's compaudit scan over the completion
+    # files. Every fpath entry is a store path or under $HOME, so it can only
+    # ever pass.
+    localVariables = {
+      ZSH_AUTOSUGGEST_MANUAL_REBIND = "1";
+      ZSH_DISABLE_COMPFIX = "true";
+    };
+
     oh-my-zsh = {
       enable = lib.mkDefault true;
-      plugins = [
-        "direnv"
-        "fzf"
-      ];
+      # No plugins: the direnv and fzf ones only repeat what
+      # programs.direnv and programs.fzf already install.
+      plugins = [ ];
       theme = profile.ohMyZshTheme;
       custom = "${./custom}";
     };
@@ -178,7 +208,11 @@ in
         ''
         + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
           # Workaround for: https://github.com/Mic92/sops-nix/issues/687
-          ${pkgs.systemd}/bin/systemctl --user start sops-nix-starter.service
+          # The marker keeps it to one systemctl round trip per session.
+          if [[ ! -e "''${XDG_RUNTIME_DIR}/sops-nix-started" ]]; then
+            ${pkgs.systemd}/bin/systemctl --user start sops-nix-starter.service \
+              && : > "''${XDG_RUNTIME_DIR}/sops-nix-started"
+          fi
         ''
       ))
       (lib.mkAfter (lib.readFile ./extra.zsh))

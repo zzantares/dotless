@@ -79,6 +79,12 @@
       ];
     };
 
+    # See the `zsh` module for why these two are set.
+    localVariables = {
+      ZSH_AUTOSUGGEST_MANUAL_REBIND = "1";
+      ZSH_DISABLE_COMPFIX = "true";
+    };
+
     oh-my-zsh = {
       enable = lib.mkDefault true;
       plugins = [ ];
