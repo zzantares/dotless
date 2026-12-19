@@ -15,10 +15,10 @@ local themes = {
     Dark = {
         color_scheme = "Kanagawa Dragon (Gogh)",
         cursor = "#c8c093",
-        tab_bar_bg = "rgba(24, 22, 22, 0.9)",
+        tab_bar_bg = "#181616",
         active_bg = "#8ba4b0",
         active_fg = "#181616",
-        inactive_bg = "rgba(24, 22, 22, 0.7)",
+        inactive_bg = "#181616",
         inactive_fg = "#625e5a",
         hover_bg = "#282727",
         hover_fg = "#c5c9c5",
@@ -32,10 +32,10 @@ local themes = {
     Light = {
         color_scheme = "Builtin Solarized Light",
         cursor = "#657b83",
-        tab_bar_bg = "rgba(238, 232, 213, 0.9)",
+        tab_bar_bg = "#eee8d5",
         active_bg = "#586e75",
         active_fg = "#fdf6e3",
-        inactive_bg = "rgba(238, 232, 213, 0.7)",
+        inactive_bg = "#eee8d5",
         inactive_fg = "#93a1a1",
         hover_bg = "#eee8d5",
         hover_fg = "#586e75",
@@ -94,8 +94,10 @@ config.unix_domains = { { name = "main" } }
 config.default_domain = "main"
 
 -- Window
+config.default_cursor_style = "SteadyBlock"
+config.cursor_blink_rate = 0
 config.window_decorations = "RESIZE"
-config.window_background_opacity = 0.92
+config.window_background_opacity = 1.0
 config.window_padding = {
     left = 16,
     right = 16,

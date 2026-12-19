@@ -65,12 +65,21 @@ in
       font-size = 12;
       adjust-cell-height = "20%"; # WezTerm's line_height = 1.2
 
-      background-opacity = 0.92;
+      background-opacity = 1.0;
       window-padding-x = 16;
       window-padding-y = 12;
       window-decoration = "none";
       gtk-tabs-location = "bottom";
       cursor-style = "block";
+      cursor-style-blink = false;
+
+      # Opaque everywhere: the default dims unfocused splits to 0.7, which is an
+      # alpha blend on every frame.
+      unfocused-split-opacity = 1.0;
+
+      # Default feature list minus `cursor`, which lets the shell integration
+      # override the block cursor at the prompt.
+      shell-integration-features = "no-cursor,no-sudo,title,no-ssh-env,no-ssh-terminfo,path";
 
       # Alacritty's selection.save_to_clipboard.
       copy-on-select = "clipboard";
