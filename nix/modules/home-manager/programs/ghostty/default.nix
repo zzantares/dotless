@@ -87,6 +87,23 @@ in
       # macOS-only; inert on Linux, where nothing is restored on relaunch.
       window-save-state = "always";
 
+      # One process for every window: `detect` turns it off whenever CLI args are
+      # passed, so pin it. Linux-only - macOS is single-instance natively.
+      gtk-single-instance = true;
+
+      # Linux default is to exit with the last window, so the next one pays the
+      # ~205 ms cold start. Stay warm for a while, then exit. macOS never exits.
+      quit-after-last-window-closed = true;
+      quit-after-last-window-closed-delay = "10m";
+
+      # The size popup renders and animates on every resize, and Forge resizes
+      # every window it tiles.
+      resize-overlay = "never";
+
+      # Per surface, so the 50 MB default is a 1.5 GB ceiling across 30 windows.
+      # Compression keeps this worth tens of thousands of lines.
+      scrollback-limit-bytes = 16000000;
+
       keybind = [
         # Prefix then prefix sends a literal C-g to the program (0x07).
         (seq "ctrl+g" "text:\\x07")
