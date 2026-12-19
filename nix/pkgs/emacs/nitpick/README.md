@@ -31,6 +31,7 @@ to, so switching the default takes nothing away.
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
+| `nitpick-export-submit` | Publish the review document to the forge it names (`C-c C-e n s`) |
 | `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
 | `nitpick-gh-list` | List that pending review's drafts, flagging outdated ones |
 | `nitpick-gh-submit` | Publish that pending review |
@@ -169,9 +170,8 @@ keeps the whole path usable offline and on Forgejo.
 ## Posting a review document
 
 `C-c C-e n` in a review document, the export dispatcher's own key, because
-posting a review is an export and not a verb worth remembering separately.
-Today it offers `p`, a preview of exactly what would be sent; the drivers that
-send it land next.
+posting a review is an export and not a verb worth remembering separately. `p`
+previews exactly what would be sent, `s` sends it.
 
 What the preview shows is the document read back: the pull request the keywords
 name, the verdict, the summary body, and one block per comment with its anchor
@@ -200,6 +200,32 @@ and refuses it.
 Anything the document does not name, it is refused for rather than guessed at: a
 missing `#+NITPICK_HOST:`, `#+NITPICK_REPO:` or `#+NITPICK_PR:`, or a
 `#+NITPICK_VERDICT:` that is not COMMENT, APPROVE or REQUEST_CHANGES.
+
+### Which forge gets it
+
+`#+NITPICK_HOST:` picks the driver out of `nitpick-forge-drivers`, an alist of
+host to function. A driver takes the review and returns the URL of what it
+posted. A host with no driver is an error, not a guess.
+
+github.com posts in **one** `addPullRequestReview` mutation carrying every
+thread and the event, so a review lands whole or not at all - rather than
+half-posting if the network drops between two comments. The pull request's node
+id and head are read from the forge by owner, name and number, so a review
+document needs no worktree: it may have been written against a patch.
+
+The commit the threads land on is the **forge's** head, not the
+`#+NITPICK_HEAD:` the comments were written against. When those differ the
+author has pushed, and a line outside the current diff is then refused by the
+forge rather than quietly moved by us. Re-anchoring is `nitpick-rebase`'s job.
+
+### Posting twice
+
+Submitting writes `#+NITPICK_SUBMITTED:` into the preamble, with the time and
+the URL, and a document carrying it is refused. Reading a finished review back
+cannot republish it. Delete that line to post again on purpose.
+
+Submitting always asks first. A published review is not something a forge lets
+you take back.
 
 ## The diff navigator
 

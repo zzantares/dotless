@@ -29,6 +29,9 @@
 (require 'org-element)
 (require 'subr-x)
 
+;; Required where it is used: a preview has no business loading a forge client.
+(declare-function nitpick-forge-submit "nitpick-forge" (review))
+
 (defgroup nitpick-export nil
   "Posting an Org review document to a forge."
   :group 'nitpick
@@ -74,7 +77,8 @@ An entry's anchor is read from these properties, not posted as part of it."
     (property-drawer . nitpick-export-property-drawer))
   :menu-entry
   '(?n "Export as a pull request review"
-       ((?p "Preview what would be posted" nitpick-export-preview))))
+       ((?p "Preview what would be posted" nitpick-export-preview)
+        (?s "Submit it to the forge" nitpick-export-submit))))
 
 ;;;; Reading the document
 
@@ -196,6 +200,72 @@ ASYNC is refused: the point of a preview is to read it here and now."
       (local-set-key (kbd "q") #'quit-window))
     (pop-to-buffer buffer)
     review))
+
+;;;; Submitting
+
+(defconst nitpick-export--submitted-re "^#\\+NITPICK_SUBMITTED:\\(.*\\)$"
+  "The keyword recording that this document has already been posted.")
+
+(defun nitpick-export--submitted ()
+  "Return what this document was posted as, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (when (re-search-forward nitpick-export--submitted-re nil t)
+      (string-trim (match-string 1)))))
+
+(defun nitpick-export--record-submitted (url)
+  "Record in the document that it has been posted, as URL."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((line (format "#+NITPICK_SUBMITTED: %s%s"
+                        (format-time-string "[%Y-%m-%d %a %H:%M]")
+                        (if url (concat " " url) ""))))
+      (if (re-search-forward nitpick-export--submitted-re nil t)
+          (replace-match line t t)
+        ;; After the last keyword of the preamble, so it reads with the rest.
+        (goto-char (point-min))
+        (if (re-search-forward "^#\\+NITPICK_[A-Z_]+:.*$" nil t)
+            (progn (goto-char (match-end 0))
+                   (while (looking-at "\n#\\+NITPICK_[A-Z_]+:.*$")
+                     (goto-char (match-end 0)))
+                   (insert "\n" line))
+          (insert line "\n")))))
+  (save-buffer))
+
+(defun nitpick-export--confirm (review)
+  "Ask before REVIEW is published, and signal unless it is agreed to."
+  (unless (yes-or-no-p
+           (format "Publish a %s review of %s#%s with %d comment(s) on %s? "
+                   (alist-get 'verdict review) (alist-get 'repo review)
+                   (alist-get 'pr review) (length (alist-get 'comments review))
+                   (alist-get 'host review)))
+    (user-error "Not submitted")))
+
+;;;###autoload
+(defun nitpick-export-submit (&optional async _subtreep _visible-only _body-only)
+  "Publish this review document to the forge it names.
+Asks first: a published review is not something the forge lets you take back.
+ASYNC is refused - posting belongs to this process, not to a subordinate one
+that the export machinery would run a transcoder in.
+
+A document that has already been posted carries `#+NITPICK_SUBMITTED:' and is
+refused, so that reading a finished review cannot post it a second time.
+Delete that line to post it again on purpose."
+  (interactive)
+  (when async (user-error "A review is not submitted asynchronously"))
+  (let ((already (nitpick-export--submitted)))
+    (when already
+      (user-error "Already submitted %s; delete the #+NITPICK_SUBMITTED: line to repost"
+                  already)))
+  (require 'nitpick-forge)
+  (let ((review (nitpick-export--check (nitpick-export-review))))
+    (nitpick-export--confirm review)
+    (let ((url (nitpick-forge-submit review)))
+      (nitpick-export--record-submitted url)
+      (message "Published %s review of %s#%s%s"
+               (alist-get 'verdict review) (alist-get 'repo review)
+               (alist-get 'pr review) (if url (concat ": " url) ""))
+      url)))
 
 (provide 'ox-nitpick)
 ;;; ox-nitpick.el ends here

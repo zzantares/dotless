@@ -17,6 +17,7 @@
 (require 'nitpick-pr)
 (require 'nitpick-org)
 (require 'ox-nitpick)
+(require 'nitpick-forge)
 
 ;;;; Stub helper
 
@@ -3955,6 +3956,155 @@ behind."
       (should (equal (alist-get 'commit comment) "abc1234"))
       ;; the captured quote must not come back out as part of the comment
       (should (equal (alist-get 'body comment) "the prose")))))
+
+
+;;;; Posting a review to a forge
+
+(ert-deftest nitpick-test-forge-has-no-driver-for-an-unknown-host ()
+  "Guessing an API from a host nobody registered would post nowhere good."
+  (should-error (nitpick-forge-driver "git.example.invalid") :type 'user-error)
+  (should (eq (nitpick-forge-driver "github.com") #'nitpick-forge-github-submit)))
+
+(ert-deftest nitpick-test-forge-needs-an-owner-and-a-name ()
+  (should (equal (nitpick-forge--split-repo "o/r") '("o" . "r")))
+  (should-error (nitpick-forge--split-repo "justaname") :type 'user-error)
+  (should-error (nitpick-forge--split-repo "a/b/c") :type 'user-error))
+
+(ert-deftest nitpick-test-forge-refuses-an-empty-review ()
+  "An empty review is a misfire, and GitHub rejects it anyway."
+  (should-error (nitpick-forge--postable '((summary . "") (comments . nil)))
+                :type 'user-error)
+  ;; a summary with no comments is a real review, and so is the reverse
+  (should (nitpick-forge--postable '((summary . "lgtm") (comments . nil))))
+  (should (nitpick-forge--postable '((summary . "") (comments . (((path . "a"))))))))
+
+(ert-deftest nitpick-test-forge-shapes-a-range-thread-on-one-side ()
+  "GitHub needs startSide with startLine, and a range cannot straddle sides."
+  (let ((thread (nitpick-forge-github--thread
+                 '((path . "a.go") (body . "b") (line . 12)
+                   (start-line . 10) (side . "RIGHT")))))
+    (should (equal (alist-get 'startLine thread) 10))
+    (should (equal (alist-get 'startSide thread) "RIGHT"))
+    (should (equal (alist-get 'line thread) 12))
+    (should (equal (alist-get 'side thread) "RIGHT"))))
+
+(ert-deftest nitpick-test-forge-shapes-a-single-line-thread-without-a-start ()
+  "A start equal to the end is not a range, and GitHub rejects it as one."
+  (dolist (target '(((path . "a.go") (body . "b") (line . 4) (start-line) (side . "LEFT"))
+                    ((path . "a.go") (body . "b") (line . 4) (start-line . 4) (side . "LEFT"))))
+    (let ((thread (nitpick-forge-github--thread target)))
+      (should-not (assq 'startLine thread))
+      (should (equal (alist-get 'side thread) "LEFT")))))
+
+(defmacro nitpick-test--with-forge (&rest body)
+  "Run BODY with GraphQL stubbed, collecting calls into `nitpick-test--sent'."
+  (declare (indent 0))
+  `(let ((nitpick-test--sent nil))
+     (nitpick-test--with-stubs
+         ((nitpick--graphql
+           (lambda (query variables)
+             (push (cons query variables) nitpick-test--sent)
+             (if (string-match-p "repository(owner" query)
+                 '((repository . ((pullRequest . ((id . "PR_1") (headRefOid . "feedface"))))))
+               '((addPullRequestReview
+                  . ((pullRequestReview . ((url . "https://example/r/1") (state . "COMMENTED"))))))))))
+       ,@body)))
+
+(defvar nitpick-test--sent nil
+  "GraphQL (QUERY . VARIABLES) pairs the stubbed backend was handed.")
+
+(defun nitpick-test--mutation ()
+  "Return the variables of the review mutation that was sent."
+  (cdr (seq-find (lambda (call) (string-match-p "addPullRequestReview" (car call)))
+                 nitpick-test--sent)))
+
+(ert-deftest nitpick-test-forge-github-posts-the-whole-batch-at-once ()
+  "One mutation, so a review lands whole or not at all."
+  (nitpick-test--with-forge
+    (let ((url (nitpick-forge-github-submit
+                '((host . "github.com") (repo . "o/r") (pr . "9")
+                  (head . "9f2c1ab") (verdict . "REQUEST_CHANGES")
+                  (summary . "Needs work.")
+                  (comments . (((path . "a.go") (line . 12) (start-line . 10)
+                                (side . "RIGHT") (body . "Range comment."))
+                               ((path . "a.go") (line . 4) (start-line)
+                                (side . "LEFT") (body . "Removed-line comment."))))))))
+      (should (equal url "https://example/r/1"))
+      (let* ((vars (nitpick-test--mutation))
+             (threads (alist-get 'threads vars)))
+        (should (equal (alist-get 'pr vars) "PR_1"))
+        ;; the forge's head, not the document's: a stale anchor must be
+        ;; refused by GitHub rather than silently moved by us
+        (should (equal (alist-get 'oid vars) "feedface"))
+        (should (equal (alist-get 'event vars) "REQUEST_CHANGES"))
+        (should (equal (alist-get 'body vars) "Needs work."))
+        ;; a vector, because `json-encode' would read a list of alists as one
+        ;; object rather than as an array
+        (should (vectorp threads))
+        (should (= 2 (length threads)))
+        (should (equal (alist-get 'body (aref threads 0)) "Range comment."))))))
+
+(ert-deftest nitpick-test-forge-github-omits-an-empty-summary ()
+  "GitHub takes a null body; an empty string is not the same thing."
+  (nitpick-test--with-forge
+    (nitpick-forge-github-submit
+     '((host . "github.com") (repo . "o/r") (pr . "9") (verdict . "APPROVE")
+       (summary . "") (comments . (((path . "a") (line . 1) (side . "RIGHT")
+                                    (body . "b"))))))
+    (should-not (assq 'body (nitpick-test--mutation)))))
+
+(ert-deftest nitpick-test-forge-github-reports-a-pull-request-that-is-not-there ()
+  (nitpick-test--with-stubs
+      ((nitpick--graphql (lambda (&rest _) '((repository . ((pullRequest . nil)))))))
+    (should-error (nitpick-forge-github--pull-request "o" "r" 9) :type 'user-error)))
+
+(ert-deftest nitpick-test-export-submit-asks-before-publishing ()
+  "A published review is not something the forge lets you take back."
+  (nitpick-test--in-review
+    (nitpick-test--with-forge
+      (nitpick-test--with-stubs
+          ((yes-or-no-p (lambda (&rest _) nil)))
+        (should-error (nitpick-export-submit) :type 'user-error)
+        (should-not (nitpick-test--mutation))))))
+
+(ert-deftest nitpick-test-export-submit-will-not-post-the-same-review-twice ()
+  "Reading a finished review must not republish it."
+  (with-temp-buffer
+    (insert (string-replace "#+NITPICK_VERDICT: REQUEST_CHANGES\n"
+                            "#+NITPICK_VERDICT: REQUEST_CHANGES\n#+NITPICK_SUBMITTED: [2026-12-19 Sat] https://example/r/1\n"
+                            nitpick-test--review-doc))
+    (org-mode)
+    (nitpick-test--with-forge
+      (nitpick-test--with-stubs
+          ((yes-or-no-p (lambda (&rest _) t)))
+        (should-error (nitpick-export-submit) :type 'user-error)
+        (should-not (nitpick-test--mutation))))))
+
+(ert-deftest nitpick-test-export-submit-records-what-it-posted ()
+  "The record is what makes the refusal above possible, so it must be written."
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "the prose")
+    (find-file doc)
+    ;; the capture files under h.example, which has no driver of its own
+    (let ((nitpick-forge-drivers '(("h.example" . nitpick-forge-github-submit))))
+      (nitpick-test--with-forge
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) t)))
+          (should (equal (nitpick-export-submit) "https://example/r/1")))))
+    (with-temp-buffer
+      (insert-file-contents doc)
+      (should (string-match-p "^#\\+NITPICK_SUBMITTED: \\[.*\\] https://example/r/1$"
+                              (buffer-string)))
+      ;; in the preamble, where the other keywords are - not after the
+      ;; first entry, where Org would stop reading it as one
+      (goto-char (point-min))
+      (let ((submitted (re-search-forward "^#\\+NITPICK_SUBMITTED:" nil t)))
+        (goto-char (point-min))
+        (should (< submitted (re-search-forward "^\\* " nil t)))))))
+
+(ert-deftest nitpick-test-export-submit-sends-nothing-asynchronously ()
+  (nitpick-test--in-review
+    (should-error (nitpick-export-submit t) :type 'user-error)))
 
 
 (provide 'nitpick-test)
