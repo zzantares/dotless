@@ -330,6 +330,22 @@ Because that check is authoritative, the local one never prompts for a worktree
 during a submit. A document with no `#+NITPICK_WORKTREE:` is simply not checked
 locally, rather than interrogating you about a checkout.
 
+When either commit cannot be read, it asks instead of deciding. The document
+names none, because it was written by hand rather than captured into; or the
+forge answered without one, because an instance spells the field differently
+than expected. Neither is evidence that the review is stale, so refusing
+outright would let one unexpected API shape stop every review. Neither is a
+check either, so passing in silence would pass it off as one:
+
+```
+Cannot tell whether gutimore/dotless#9 has moved (the forge did not say which
+commit it is on).  Publish anyway? (yes or no)
+```
+
+A failed request is a different thing. A server that is down, a 404, a refused
+token: each raises, and nothing is posted. This question is only for a request
+that succeeded and came back without a commit.
+
 The worktree is remembered in the document as `#+NITPICK_WORKTREE:` once named,
 since a review document names a repository and not a checkout of it.
 

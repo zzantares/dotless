@@ -4067,7 +4067,8 @@ The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
   "GitHub takes a null body; an empty string is not the same thing."
   (nitpick-test--with-forge
     (nitpick-forge-github-submit
-     '((host . "github.com") (repo . "o/r") (pr . "9") (verdict . "APPROVE")
+     `((host . "github.com") (repo . "o/r") (pr . "9") (verdict . "APPROVE")
+       (head . ,nitpick-test--forge-head)
        (summary . "") (comments . (((path . "a") (line . 1) (side . "RIGHT")
                                     (body . "b"))))))
     (should-not (assq 'body (nitpick-test--mutation)))))
@@ -4205,6 +4206,7 @@ The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
               '((html_url . "u"))))))
       (nitpick-forge-gitea-submit
        '((host . "h") (repo . "o/r") (pr . "9") (verdict . "COMMENT")
+         (head . "aaaaaaa1111")
          (summary . "") (comments . (((path . "a") (line . 1) (side . "RIGHT")
                                       (body . "b"))))))
       (should-not (assq 'body payload)))))
@@ -4244,43 +4246,80 @@ The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
 
 ;;;; Drift: re-anchoring after the author pushes
 
-(defmacro nitpick-test--with-repo (&rest body)
-  "Run BODY with `root', `old' and `new' bound to a scripted two-commit repo.
+(defvar nitpick-test--repo nil
+  "The scripted repository, as (ROOT OLD NEW), built once and then reused.")
+
+(defun nitpick-test--build-repo ()
+  "Build the scripted two-commit repository and return it as (ROOT OLD NEW).
 Real git, because what is under test is line arithmetic over real history: a
 stubbed git would only be testing the stub.
 
 Between OLD and NEW: shifted.txt gains two lines above an untouched range,
 rewritten.txt has its second line rewritten, moved.txt becomes renamed.txt,
-and gone.txt is deleted."
+and gone.txt is deleted.
+
+Signing, hooks and the user\='s own configuration are all shut out.  A developer
+whose git signs commits otherwise pays seconds per call, and the suite builds
+this repository once rather than per test for the same reason."
+  (let* ((root (make-temp-file "nitpick-repo" t))
+         (git (lambda (&rest args)
+                (let ((default-directory root)
+                      (process-environment
+                       (append '("GIT_CONFIG_NOSYSTEM=1" "GIT_CONFIG_GLOBAL=/dev/null"
+                                 "GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@example"
+                                 "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@example")
+                               process-environment)))
+                  (apply #'call-process nitpick-drift-git-executable nil nil nil
+                         (append '("-c" "commit.gpgsign=false"
+                                   "-c" "tag.gpgsign=false"
+                                   "-c" "core.hooksPath=/dev/null")
+                                 args)))))
+         (write (lambda (name text)
+                  (with-temp-file (expand-file-name name root) (insert text))))
+         old new)
+    (funcall git "init" "-q" ".")
+    (funcall write "shifted.txt" "a\nb\nc\nd\ne\n")
+    (funcall write "rewritten.txt" "keep\nrewrite-me\n")
+    (funcall write "moved.txt" "stable\n")
+    (funcall write "gone.txt" "doomed\n")
+    (funcall git "add" ".")
+    (funcall git "commit" "-qm" "one")
+    (setq old (nitpick-drift--head root))
+    (funcall write "shifted.txt" "x\ny\na\nb\nc\nd\ne\n")
+    (funcall write "rewritten.txt" "keep\nREWRITTEN\n")
+    (funcall git "mv" "moved.txt" "renamed.txt")
+    (funcall git "rm" "-q" "gone.txt")
+    (funcall git "commit" "-qam" "two")
+    (setq new (nitpick-drift--head root))
+    (list root old new)))
+
+(defmacro nitpick-test--with-repo (&rest body)
+  "Run BODY with `root', `old' and `new' bound to the scripted repository.
+Shared across tests, so BODY must read its history and never rewrite it.  A
+review document belongs in `nitpick-test--document\=', outside the repository,
+for the same reason."
   (declare (indent 0))
-  `(let* ((root (make-temp-file "nitpick-repo" t))
-          (git (lambda (&rest args)
-                 (let ((default-directory root))
-                   (apply #'call-process nitpick-drift-git-executable
-                          nil nil nil args))))
-          (write (lambda (name text)
-                   (with-temp-file (expand-file-name name root) (insert text))))
-          old new)
+  `(let* ((nitpick-test--repo (or nitpick-test--repo
+                                  (setq nitpick-test--repo
+                                        (nitpick-test--build-repo))))
+          (root (nth 0 nitpick-test--repo))
+          (old (nth 1 nitpick-test--repo))
+          (new (nth 2 nitpick-test--repo)))
+     ,@body))
+
+(defmacro nitpick-test--document (text &rest body)
+  "Run BODY visiting a review document holding TEXT, with `doc\=' bound to it.
+Written outside the scripted repository, which tests share and must not
+change."
+  (declare (indent 1))
+  `(let ((doc (make-temp-file "nitpick-doc" nil ".org" ,text)))
      (unwind-protect
-         (progn
-           (funcall git "init" "-q" ".")
-           (funcall git "config" "user.email" "t@example")
-           (funcall git "config" "user.name" "t")
-           (funcall write "shifted.txt" "a\nb\nc\nd\ne\n")
-           (funcall write "rewritten.txt" "keep\nrewrite-me\n")
-           (funcall write "moved.txt" "stable\n")
-           (funcall write "gone.txt" "doomed\n")
-           (funcall git "add" ".")
-           (funcall git "commit" "-qm" "one")
-           (setq old (nitpick-drift--head root))
-           (funcall write "shifted.txt" "x\ny\na\nb\nc\nd\ne\n")
-           (funcall write "rewritten.txt" "keep\nREWRITTEN\n")
-           (funcall git "mv" "moved.txt" "renamed.txt")
-           (funcall git "rm" "-q" "gone.txt")
-           (funcall git "commit" "-qam" "two")
-           (setq new (nitpick-drift--head root))
-           ,@body)
-       (delete-directory root t))))
+         (progn (find-file doc) ,@body)
+       (when (get-file-buffer doc)
+         (with-current-buffer (get-file-buffer doc)
+           (set-buffer-modified-p nil)
+           (kill-buffer)))
+       (delete-file doc))))
 
 (ert-deftest nitpick-test-drift-reads-renames-over-the-whole-tree ()
   "A pathspec hides the destination, and git then calls a rename a delete."
@@ -4362,30 +4401,20 @@ says, not about line numbers, so neither is remapped."
 (ert-deftest nitpick-test-drift-rebase-rewrites-the-document ()
   "What moved is re-anchored and re-pinned; what did not is marked stale."
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root)))
-      (with-temp-file file (insert (nitpick-test--review-document root old)))
-      (find-file file)
-      (unwind-protect
-          (progn
-            (nitpick-rebase)
-            (let ((text (buffer-string)))
-              (should (string-match-p (format "#\\+NITPICK_HEAD: %s" new) text))
-              (should (string-match-p "^\\* shifted\\.txt:5-6$" text))
-              ;; the stale one keeps the anchor and the commit it was written on
-              (should (string-match-p "^\\* rewritten\\.txt:2$" text))
-              (should (string-match-p ":NITPICK_DRIFT: +stale" text))
-              (should (string-match-p (format ":NITPICK_COMMIT: +%s" old) text))))
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (nitpick-test--document (nitpick-test--review-document root old)
+      (nitpick-rebase)
+      (let ((text (buffer-string)))
+        (should (string-match-p (format "#\\+NITPICK_HEAD: %s" new) text))
+        (should (string-match-p "^\\* shifted\\.txt:5-6$" text))
+        ;; the stale one keeps the anchor and the commit it was written on
+        (should (string-match-p "^\\* rewritten\\.txt:2$" text))
+        (should (string-match-p ":NITPICK_DRIFT: +stale" text))
+        (should (string-match-p (format ":NITPICK_COMMIT: +%s" old) text))))))
 
 (ert-deftest nitpick-test-drift-rebase-says-when-there-is-nothing-to-do ()
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root)))
-      (with-temp-file file (insert (nitpick-test--review-document root new)))
-      (find-file file)
-      (unwind-protect (should-error (nitpick-rebase) :type 'user-error)
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (nitpick-test--document (nitpick-test--review-document root new)
+      (should-error (nitpick-rebase) :type 'user-error))))
 
 (ert-deftest nitpick-test-drift-check-counts-what-is-stale ()
   (nitpick-test--in-review
@@ -4446,24 +4475,14 @@ is refused without running git, and without asking which checkout to run it in."
 (ert-deftest nitpick-test-drift-sees-a-document-behind-the-worktree ()
   "The whole point: the author pushed and nobody has re-anchored yet."
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root)))
-      (with-temp-file file (insert (nitpick-test--review-document root old)))
-      (find-file file)
-      (unwind-protect
-          (progn
-            (should (equal (nitpick-drift-behind) new))
-            (should (equal (alist-get 'behind (nitpick-drift-status)) new)))
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (nitpick-test--document (nitpick-test--review-document root old)
+      (should (equal (nitpick-drift-behind) new))
+      (should (equal (alist-get 'behind (nitpick-drift-status)) new)))))
 
 (ert-deftest nitpick-test-drift-is-quiet-about-a-current-document ()
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root)))
-      (with-temp-file file (insert (nitpick-test--review-document root new)))
-      (find-file file)
-      (unwind-protect (should-not (nitpick-drift-behind))
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (nitpick-test--document (nitpick-test--review-document root new)
+      (should-not (nitpick-drift-behind)))))
 
 (ert-deftest nitpick-test-drift-does-not-ask-for-a-worktree-to-report ()
   "Opening a document must not ambush you with a prompt."
@@ -4477,34 +4496,24 @@ is refused without running git, and without asking which checkout to run it in."
   "A line still inside the new diff is accepted against the wrong code, so
 the forge is no safety net and this has to refuse before it posts."
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root))
-          (posted nil))
-      (with-temp-file file (insert (nitpick-test--review-document root old)))
-      (find-file file)
-      (unwind-protect
-          (nitpick-test--with-stubs
-              ((yes-or-no-p (lambda (&rest _) t))
-               (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
-            (let ((err (should-error (nitpick-export-submit) :type 'user-error)))
-              (should (string-match-p "nitpick-rebase" (error-message-string err))))
-            (should-not posted))
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (let (posted)
+      (nitpick-test--document (nitpick-test--review-document root old)
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) t))
+             (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
+          (let ((err (should-error (nitpick-export-submit) :type 'user-error)))
+            (should (string-match-p "nitpick-rebase" (error-message-string err))))
+          (should-not posted))))))
 
 (ert-deftest nitpick-test-submit-goes-ahead-once-the-document-is-current ()
   (nitpick-test--with-repo
-    (let ((file (expand-file-name "review.org" root))
-          (posted nil))
-      (with-temp-file file (insert (nitpick-test--review-document root new)))
-      (find-file file)
-      (unwind-protect
-          (nitpick-test--with-stubs
-              ((yes-or-no-p (lambda (&rest _) t))
-               (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
-            (should (equal (nitpick-export-submit) "https://u"))
-            (should posted))
-        (set-buffer-modified-p nil)
-        (kill-buffer)))))
+    (let (posted)
+      (nitpick-test--document (nitpick-test--review-document root new)
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) t))
+             (nitpick-forge-submit (lambda (&rest _) (setq posted t) "https://u")))
+          (should (equal (nitpick-export-submit) "https://u"))
+          (should posted))))))
 
 (ert-deftest nitpick-test-drift-report-never-signals ()
   "It runs from `find-file-hook', where an error would break opening a file."
@@ -4552,13 +4561,46 @@ until it is fetched.  This is the one that sees the pull request itself."
       (should (string-match-p "aaaaaaa" (error-message-string err)))
       (should (string-match-p "nitpick-rebase" (error-message-string err))))))
 
-(ert-deftest nitpick-test-forge-does-not-refuse-on-a-head-it-cannot-read ()
-  "A head nobody could read is not evidence that the review is stale."
-  (dolist (case '((nil "bbbbbbb2222") ("" "bbbbbbb2222")
+(ert-deftest nitpick-test-forge-asks-when-it-cannot-read-a-head ()
+  "Not knowing is not evidence of staleness, so this must not refuse outright.
+It is not a check either, so it must not pass in silence: it asks."
+  (dolist (case '((nil "bbbbbbb2222") ("" "bbbbbbb2222") ("  " "bbbbbbb2222")
                   ("aaaaaaa1111" nil) ("aaaaaaa1111" "")))
+    (let ((asked 0))
+      (nitpick-test--with-stubs
+          ((yes-or-no-p (lambda (&rest _) (setq asked (1+ asked)) t)))
+        (should (nitpick-forge--require-current
+                 `((repo . "o/r") (pr . "9") (head . ,(nth 0 case)))
+                 (nth 1 case)))
+        (should (= asked 1))))))
+
+(ert-deftest nitpick-test-forge-abandons-when-the-answer-is-no ()
+  (nitpick-test--with-stubs
+      ((yes-or-no-p (lambda (&rest _) nil)))
+    (should-error (nitpick-forge--require-current
+                   '((repo . "o/r") (pr . "9") (head . "aaaaaaa1111")) nil)
+                  :type 'user-error)))
+
+(ert-deftest nitpick-test-forge-says-which-side-it-could-not-read ()
+  "The two have different fixes: a missing #+NITPICK_HEAD: is yours to add."
+  (let (asked)
+    (nitpick-test--with-stubs
+        ((yes-or-no-p (lambda (prompt) (setq asked prompt) t)))
+      (nitpick-forge--require-current
+       '((repo . "o/r") (pr . "9") (head . "aaaaaaa1111")) nil)
+      (should (string-match-p "the forge did not say" asked))
+      (nitpick-forge--require-current '((repo . "o/r") (pr . "9")) "bbbbbbb2222")
+      (should (string-match-p "names no commit" asked)))))
+
+(ert-deftest nitpick-test-forge-asks-nothing-when-both-heads-are-known ()
+  "The ordinary case must stay one question, the confirmation, not two."
+  (nitpick-test--with-stubs
+      ((yes-or-no-p (lambda (&rest _) (error "must not be asked"))))
     (should (nitpick-forge--require-current
-             `((repo . "o/r") (pr . "9") (head . ,(nth 0 case)))
-             (nth 1 case)))))
+             '((repo . "o/r") (pr . "9") (head . "aaaaaaa1111")) "aaaaaaa1111"))
+    (should-error (nitpick-forge--require-current
+                   '((repo . "o/r") (pr . "9") (head . "aaaaaaa1111")) "bbbbbbb2222")
+                  :type 'user-error)))
 
 (ert-deftest nitpick-test-forge-github-refuses-a-review-the-pr-moved-past ()
   "And posts nothing: the guard runs inside the publish path, before the write."

@@ -65,6 +65,16 @@ its host here against `nitpick-forge-gitea-submit'."
     (user-error "Nothing to post: the document has no comments and no summary"))
   review)
 
+(defun nitpick-forge--sha (value)
+  "Return VALUE as a commit to compare against, or nil when it is not one."
+  (and (stringp value)
+       (let ((trimmed (string-trim value)))
+         (and (not (string-empty-p trimmed)) trimmed))))
+
+(defun nitpick-forge--abbrev (sha)
+  "Return the first seven characters of SHA."
+  (substring sha 0 (min 7 (length sha))))
+
 (defun nitpick-forge--require-current (review forge-head)
   "Signal unless REVIEW was anchored on FORGE-HEAD, the head the forge is on.
 Every driver calls this before it posts, with the head it reads from the forge
@@ -75,16 +85,29 @@ knows nothing of a push until it is fetched.
 It matters because the forge is no safety net.  An anchor outside the new diff
 is rejected there, but one still inside it is accepted against whatever code
 now sits at that line number, and the comment lands on something unrelated
-with nothing said."
-  (let ((head (alist-get 'head review)))
-    (when (and head forge-head
-               (not (string-empty-p head))
-               (not (string-empty-p forge-head))
-               (not (equal head forge-head)))
-      (user-error "%s#%s is on %s, the review on %s: fetch, then `nitpick-rebase'"
-                  (alist-get 'repo review) (alist-get 'pr review)
-                  (substring forge-head 0 (min 7 (length forge-head)))
-                  (substring head 0 (min 7 (length head))))))
+with nothing said.
+
+When either commit cannot be read - the document names none, or the forge
+answered without one - this asks whether to publish regardless.  Not knowing is
+not evidence of staleness, so refusing outright would make one unexpected API
+shape enough to stop every review.  But it is not a check either, and passing
+in silence would pass it off as one.  A failed request is a different thing and
+has already raised by the time this runs."
+  (let ((head (nitpick-forge--sha (alist-get 'head review)))
+        (forge-head (nitpick-forge--sha forge-head))
+        (name (format "%s#%s" (alist-get 'repo review) (alist-get 'pr review))))
+    (cond
+     ((and head forge-head)
+      (unless (equal head forge-head)
+        (user-error "%s is on %s, the review on %s: fetch, then `nitpick-rebase'"
+                    name (nitpick-forge--abbrev forge-head)
+                    (nitpick-forge--abbrev head))))
+     ((not (yes-or-no-p
+            (format "Cannot tell whether %s has moved (%s).  Publish anyway? "
+                    name (if head
+                             "the forge did not say which commit it is on"
+                           "the review document names no commit"))))
+      (user-error "Not submitted"))))
   review)
 
 ;;;; GitHub
