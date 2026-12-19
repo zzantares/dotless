@@ -136,12 +136,12 @@ config.check_for_updates = false
 --   CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1  (or `/tui default` in-session).
 config.scrollback_lines = 25000
 
--- Rendering backend. macOS + the default WebGpu backend has repaint stalls where a
--- programmatically-created window (e.g. the one SwitchToWorkspace spawns from the
--- `user-var-changed` handler) doesn't repaint on PTY output until an input/focus
--- event. OpenGL avoids that, and also renders window_background_opacity correctly on
--- macOS (WebGpu disables it). Flip back to "WebGpu" if you prefer and don't hit this.
-config.front_end = "OpenGL"
+-- Rendering backend. macOS + WebGpu has repaint stalls where a window spawned
+-- programmatically (SwitchToWorkspace, from `user-var-changed`) doesn't repaint on
+-- PTY output until an input/focus event. That bug is macOS-only, so Linux takes
+-- WebGpu, WezTerm's newer backend.
+config.front_end = wezterm.target_triple:find("darwin") and "OpenGL" or "WebGpu"
+config.webgpu_power_preference = "HighPerformance"
 
 -- ============================================================================
 -- tmux-style key bindings
