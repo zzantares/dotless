@@ -22,10 +22,17 @@ org file (see `nit path`).
    the rule. If a tip already covers it, sharpen that entry by hand with
    `nit edit` rather than adding a second one. `nit add` refuses an exact title
    twice, but it cannot spot a paraphrase.
-4. **Write it:**
+4. **Name the case it does not cover.** The user's objection came with a
+   boundary, even when they did not say it out loud: the shape they are
+   rejecting is fine somewhere. Write that down as `--not-when`. A tip with no
+   exclusion fires on code it was never about, and `ousterhout` has nothing to
+   check it against. Ask for the boundary if you cannot infer it.
+5. **Write it:**
 
    ```bash
-   nit add --domain Nix --tags overlay,flake --title "Name overlay packages by callPackage" <<'TIP'
+   nit add --domain Nix --tags overlay,flake \
+     --title "Name overlay packages by callPackage" \
+     --not-when "the derivation is a one-line alias nothing else calls" <<'TIP'
    Inline a derivation in the overlay and nothing can build it alone.
 
    Bad: ~nit = writeShellApplication { ... };~ in =overlays/default.nix=.
@@ -35,8 +42,8 @@ org file (see `nit path`).
 
    The body is optional and org-formatted: `=code=` for literals, `~code~` for
    inline snippets, `#+begin_src` blocks for anything longer than a line.
-5. **Confirm in one line** - the title and the domain it went under. Do not
-   reprint the tip.
+6. **Confirm in one line** - the id `nit` printed, the title, and the domain.
+   Do not reprint the tip.
 
 ## What earns a tip
 
@@ -48,6 +55,13 @@ different file next month.
 - Skip: a one-off fact about this repo (that belongs in its `CLAUDE.md` /
   `AGENTS.md`), a bug fix, a task note, or anything already covered by the
   global rules.
+
+## Ids
+
+Every tip gets a stable `n<N>`. It is how `ousterhout` reports a hit and how the
+user names a tip to change or drop, so quote it whenever you mention a tip. Ids
+are never reused, titles are not stable - the user rewords them in Emacs. Tips
+typed in by hand have no id until `nit reindex` runs.
 
 ## Keep tips short
 
