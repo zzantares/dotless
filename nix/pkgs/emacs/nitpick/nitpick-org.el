@@ -253,8 +253,9 @@ It is stashed on the capture plist for `nitpick-org-capture-target' to reuse."
 
 (defun nitpick-org-capture-target ()
   "Visit the review document the capture is filed in and position point.
-Creates and seeds the document when it is new.  Called by `org-capture' after
-`nitpick-org-capture-template', which is what leaves the context to read."
+Called by `org-capture' after `nitpick-org-capture-template', which is what
+leaves the context to read.  The preamble is `nitpick-org--finalize''s to
+write, not this function's: see there."
   (let* ((ctx (or (org-capture-get :nitpick-pr)
                   (user-error "No pull request: start this capture from nitpick")))
          (file (nitpick-org-file ctx)))
@@ -262,8 +263,17 @@ Creates and seeds the document when it is new.  Called by `org-capture' after
     (set-buffer (org-capture-target-buffer file))
     (unless (derived-mode-p 'org-mode) (org-mode))
     (widen)
-    (nitpick-org--ensure-preamble ctx)
     (goto-char (point-max))))
+
+(defun nitpick-org--finalize ()
+  "Write the preamble and save, once the comment is really being filed.
+`org-capture' saves the target buffer whether the capture was finished or
+abandoned, and abandoning only takes back the entry.  Seeding a new document
+in the target function would therefore leave a review file behind for every
+`C-c C-k'.  This runs on the finishing path alone, so the template asks
+`org-capture' not to save and saves here instead."
+  (nitpick-org--ensure-preamble (org-capture-get :nitpick-pr))
+  (save-buffer))
 
 (defun nitpick-org-capture-entry ()
   "Return nitpick's `org-capture-templates' entry."
@@ -272,7 +282,9 @@ Creates and seeds the document when it is new.  Called by `org-capture' after
         'entry
         '(function nitpick-org-capture-target)
         '(function nitpick-org-capture-template)
-        :empty-lines 1))
+        :empty-lines 1
+        :no-save t
+        :before-finalize #'nitpick-org--finalize))
 
 ;;;###autoload
 (defun nitpick-org-register-capture-template ()

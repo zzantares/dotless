@@ -3698,7 +3698,81 @@ worked out before another buffer is switched to - which is where it lands."
     (should (equal (nth 0 entry) nitpick-org-capture-key))
     (should (eq (nth 2 entry) 'entry))
     (should (equal (nth 3 entry) '(function nitpick-org-capture-target)))
-    (should (equal (nth 4 entry) '(function nitpick-org-capture-template)))))
+    (should (equal (nth 4 entry) '(function nitpick-org-capture-template)))
+    ;; `org-capture' saves the target buffer even when the capture was
+    ;; abandoned, so the saving is ours to do on the finishing path alone
+    (should (eq (plist-get (nthcdr 5 entry) :no-save) t))
+    (should (eq (plist-get (nthcdr 5 entry) :before-finalize)
+                #'nitpick-org--finalize))))
+
+(defmacro nitpick-test--capturing (&rest body)
+  "Run BODY with a real worktree and review tree, `dir' and `doc' bound.
+Only magit and the pull request are stood in for: the capture itself is
+`org-capture\='s own, which is the only way to tell what a `C-c C-k\=' leaves
+behind."
+  (declare (indent 0))
+  `(let* ((dir (make-temp-file "nitpick-capture" t))
+          (src (expand-file-name "a.el" dir))
+          (doc (expand-file-name "h.example/o/r/5.org"
+                                 (expand-file-name "reviews" dir)))
+          (nitpick-org-directory (expand-file-name "reviews" dir))
+          (nitpick-org-pr-context-functions
+           (list (lambda (root)
+                   `((root . ,root) (host . "h.example") (repo . "o/r")
+                     (number . 5) (base . "main") (head . "abc1234"))))))
+     (unwind-protect
+         (nitpick-test--with-stubs
+             ((magit-toplevel (lambda (&rest _) dir))
+              (magit-file-relative-name
+               (lambda (file &rest _) (file-relative-name file dir)))
+              (magit-git-success (lambda (&rest _) t)))
+           (with-temp-file src (insert "(one)\n(two)\n(three)\n"))
+           ,@body)
+       (dolist (buf (buffer-list))
+         (when (and (buffer-file-name buf)
+                    (string-prefix-p dir (buffer-file-name buf)))
+           (with-current-buffer buf (set-buffer-modified-p nil))
+           (kill-buffer buf)))
+       (delete-directory dir t))))
+
+(defun nitpick-test--capture-into (src text &optional abort)
+  "Capture TEXT against the first line of SRC, abandoning it when ABORT."
+  (find-file src)
+  (goto-char (point-min))
+  (let ((org-capture-entry (nitpick-org-capture-entry)))
+    (org-capture))
+  (insert text)
+  (if abort (org-capture-kill) (org-capture-finalize)))
+
+(ert-deftest nitpick-test-org-abandoning-the-first-capture-writes-nothing ()
+  "`C-c C-k' must leave no review document, not one holding only a preamble."
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "abandoned" t)
+    (should-not (file-exists-p doc))))
+
+(ert-deftest nitpick-test-org-abandoning-a-later-capture-keeps-the-rest ()
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "kept comment")
+    (nitpick-test--capture-into src "abandoned" t)
+    (with-temp-buffer
+      (insert-file-contents doc)
+      (should (string-match-p "kept comment" (buffer-string)))
+      (should-not (string-match-p "abandoned" (buffer-string)))
+      (should (= 1 (count-matches "^#\\+NITPICK_PR:" (point-min) (point-max)))))))
+
+(ert-deftest nitpick-test-org-files-a-comment-with-its-anchor-and-its-lines ()
+  "The whole path, through `org-capture' itself rather than around it."
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "the prose")
+    (with-temp-buffer
+      (insert-file-contents doc)
+      (let ((text (buffer-string)))
+        (should (string-match-p "^#\\+NITPICK_HOST: h\\.example$" text))
+        (should (string-match-p "^\\* a\\.el:1$" text))
+        (should (string-match-p ":NITPICK_LINE: +1$" text))
+        (should (string-match-p ":NITPICK_COMMIT: +abc1234$" text))
+        (should (string-match-p "#\\+begin_src emacs-lisp\n(one)\n#\\+end_src" text))
+        (should (string-match-p "the prose" text))))))
 
 (ert-deftest nitpick-test-org-registers-its-template-once ()
   "Registering twice must replace nitpick's entry, not add a second one."
