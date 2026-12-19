@@ -127,6 +127,8 @@ in
         fetch.prune = true;
         github.user = profile.user;
         gitlab."gitlab.haskell.org/api/v4".user = profile.user;
+        # ghub strips the host at the first "/", so it reads this one.
+        gitlab."gitlab.haskell.org".user = profile.user;
         submodule.recurse = true;
         merge.conflictstyle = "zdiff3";
 
