@@ -53,9 +53,37 @@ in
         glab-tui approves, merges and comments, which `read_api` cannot do.
       '';
     };
+
+    hosts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "gitlab.example.com" ];
+      description = ''
+        Self-managed instances to register as known hosts in glab's own
+        config.yml. The token is not written there; only the hostname is.
+
+        GITLAB_HOST and the token are enough for every API call, but
+        `glab auth status` enumerates the `hosts:` keys of config.yml and
+        reports a host missing from them as unauthenticated without ever
+        reading a token. Listing the host here is what makes it agree.
+
+        gitlab.com needs no entry: glab ships it.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
+    # glab owns config.yml: it has no merging (only the first file found is
+    # used) and stores runtime state there, so the file cannot be built from
+    # Nix. `config set` is its write API, and is idempotent.
+    home.activation.glabHosts = lib.mkIf (cfg.hosts != [ ]) (
+      lib.hm.dag.entryAfter [ "writeBoundary" ] (
+        lib.concatMapStringsSep "\n" (
+          host: "run ${lib.getExe pkgs.glab} config set --host ${host} api_protocol https"
+        ) cfg.hosts
+      )
+    );
+
     # glab is what authenticates; glab-tui drives it and `gh`, picking the one
     # the remote names.
     home.packages = [
