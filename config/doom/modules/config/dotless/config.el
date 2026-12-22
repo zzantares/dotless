@@ -35,6 +35,7 @@
 (load! "parts/eww-org")
 (load! "parts/org")
 (load! "parts/org-keys")
+(load! "parts/nit")
 (load! "parts/markdown")
 (load! "parts/cc")
 (load! "parts/apheleia")
