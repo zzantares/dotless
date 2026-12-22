@@ -33,6 +33,8 @@ usage:
   nit search <regex>                              titles and bodies matching
   nit reindex                                     give ids to hand-added tips
   nit path                                        the org file this resolves to
+  nit init                                        create that file if absent, print it
+  nit origin                                      the repo@commit a tip would record
   nit edit                                        open it in $EDITOR
 
 The body is optional: a title that reads as an imperative rule is often the
@@ -419,6 +421,8 @@ case "$cmd" in
 	search) cmd_search "$@" ;;
 	reindex) cmd_reindex ;;
 	path) echo "$file" ;;
+	init) ensure_file; echo "$file" ;;
+	origin) origin ;;
 	edit) ensure_file; exec "${EDITOR:-vi}" "$file" ;;
 	*) die "unknown command '$cmd' (try \`nit --help')" ;;
 esac
