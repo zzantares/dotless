@@ -4975,17 +4975,272 @@ called with the argument list when given."
       (should-not (nitpick-forge-gitea-find-pr
                    "git.gutimore.net" "gutimore/dotless" "nothing/here")))))
 
+
+;;;; GitLab
+
 (ert-deftest nitpick-test-forge-gitlab-reads-the-iid ()
   "GitLab numbers a merge request per project, and calls that number `iid'."
-  (let (args)
+  (let (url)
     (nitpick-test--with-stubs
-        ((call-process (nitpick-test--cli-stub
-                        "[{\"iid\":77,\"title\":\"x\"}]"
-                        (lambda (received) (setq args received)))))
+        ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitlab--request
+          (lambda (u _token _payload &optional _method)
+            (setq url u)
+            '(((iid . 77) (title . "x"))))))
       (should (equal (nitpick-forge-gitlab-find-pr "gitlab.com" "g/p" "topic") 77))
-      (should (member "mr" args))
-      (should (member "--source-branch" args))
-      (should (member "topic" args)))))
+      ;; the host it was asked about, not one read from a checkout
+      (should (string-prefix-p "https://gitlab.com/api/v4/projects/g%2Fp/" url))
+      (should (string-match-p "source_branch=topic" url)))))
+
+(ert-deftest nitpick-test-forge-gitlab-takes-a-project-as-one-segment ()
+  "A nested group is a path, and GitLab takes the whole of it URL-encoded."
+  (should (equal (nitpick-forge-gitlab--project-url "gitlab.com" "grp/sub/proj")
+                 "https://gitlab.com/api/v4/projects/grp%2Fsub%2Fproj")))
+
+(ert-deftest nitpick-test-forge-gitlab-names-the-reviewer-states-gitlab-uses ()
+  "Approving is a second request, so there is no approving state here."
+  (should (equal (nitpick-forge-gitlab--reviewer-state "COMMENT") "reviewed"))
+  (should (equal (nitpick-forge-gitlab--reviewer-state "APPROVE") "reviewed"))
+  (should (equal (nitpick-forge-gitlab--reviewer-state "REQUEST_CHANGES")
+                 "requested_changes"))
+  (should-error (nitpick-forge-gitlab--reviewer-state "LGTM") :type 'user-error))
+
+(defconst nitpick-test--gitlab-diff
+  (concat "@@ -10,6 +10,7 @@ context\n"
+          " kept one\n"
+          "-gone\n"
+          "+added\n"
+          "+added too\n"
+          " kept two\n")
+  "One hunk with a context line, a removal and two additions.
+Old 10 is `kept one', new 10 the same line; old 11 is `gone'; new 11 and 12 are
+the additions; old 12 and new 13 are `kept two'.")
+
+(ert-deftest nitpick-test-forge-gitlab-pairs-only-the-lines-both-sides-have ()
+  (let* ((pairs (nitpick-forge-gitlab--pairs nitpick-test--gitlab-diff))
+         (new->old (car pairs))
+         (old->new (cdr pairs)))
+    (should (equal (gethash 10 new->old) 10))
+    (should (equal (gethash 13 new->old) 12))
+    (should (equal (gethash 12 old->new) 13))
+    ;; an added line has no old number, and a removed one no new number
+    (should-not (gethash 11 new->old))
+    (should-not (gethash 12 new->old))
+    (should-not (gethash 11 old->new))))
+
+(ert-deftest nitpick-test-forge-gitlab-anchors-an-unchanged-line-on-both-sides ()
+  "GitLab wants both numbers for a line neither side changed, and one for a
+line only one side has - which is the whole reason the diff is read."
+  (let ((files (nitpick-forge-gitlab--files
+                `(((old_path . "a.hs") (new_path . "a.hs")
+                   (diff . ,nitpick-test--gitlab-diff)))))
+        (refs '((base_sha . "base") (start_sha . "start") (head_sha . "head"))))
+    (let ((unchanged (nitpick-forge-gitlab--position
+                      '((path . "a.hs") (line . 13) (side . "RIGHT")) files refs)))
+      (should (equal (alist-get 'new_line unchanged) 13))
+      (should (equal (alist-get 'old_line unchanged) 12))
+      (should (equal (alist-get 'base_sha unchanged) "base"))
+      (should (equal (alist-get 'start_sha unchanged) "start"))
+      (should (equal (alist-get 'head_sha unchanged) "head"))
+      (should (equal (alist-get 'position_type unchanged) "text")))
+    (let ((added (nitpick-forge-gitlab--position
+                  '((path . "a.hs") (line . 11) (side . "RIGHT")) files refs)))
+      (should (equal (alist-get 'new_line added) 11))
+      (should-not (assq 'old_line added)))
+    (let ((removed (nitpick-forge-gitlab--position
+                    '((path . "a.hs") (line . 11) (side . "LEFT")) files refs)))
+      (should (equal (alist-get 'old_line removed) 11))
+      (should-not (assq 'new_line removed)))))
+
+(ert-deftest nitpick-test-forge-gitlab-carries-both-paths-of-a-rename ()
+  "A renamed file is two paths, and a position asks for both - found by
+either, since a comment names only the one it was written against."
+  (let ((files (nitpick-forge-gitlab--files
+                '(((old_path . "old.hs") (new_path . "new.hs") (diff . ""))))))
+    (dolist (path '("new.hs" "old.hs"))
+      (let ((position (nitpick-forge-gitlab--position
+                       `((path . ,path) (line . 3) (side . "RIGHT")) files nil)))
+        (should (equal (alist-get 'old_path position) "old.hs"))
+        (should (equal (alist-get 'new_path position) "new.hs"))))))
+
+(ert-deftest nitpick-test-forge-gitlab-posts-a-file-it-knows-nothing-about ()
+  "A file GitLab collapsed carries no diff text.  One side and let the API
+decide beats refusing to post the review at all."
+  (let ((position (nitpick-forge-gitlab--position
+                   '((path . "a.hs") (line . 7) (side . "RIGHT")) nil nil)))
+    (should (equal (alist-get 'new_line position) 7))
+    (should (equal (alist-get 'old_path position) "a.hs"))
+    (should (equal (alist-get 'new_path position) "a.hs"))
+    (should-not (assq 'old_line position))))
+
+(ert-deftest nitpick-test-forge-gitlab-pages-through-the-diff ()
+  "A page short of what was asked for is the last one."
+  (let ((pages 0))
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitlab--request
+          (lambda (&rest _)
+            (setq pages (1+ pages))
+            (if (= pages 1)
+                (make-list 100 '((new_path . "a") (old_path . "a") (diff . "")))
+              (list '((new_path . "b") (old_path . "b") (diff . "")))))))
+      (should (equal (length (nitpick-forge-gitlab--diffs "h" "o/r" "9" "tok")) 101))
+      (should (equal pages 2)))))
+
+(defun nitpick-test--gitlab-submit-stub (record &optional answer)
+  "Return a request stub handing each request to RECORD, answering ANSWER.
+A merge request answers the GET that reads it; the drafts already on it answer
+none, which is the case every test here but one is about."
+  (lambda (url _token payload &optional method)
+    (funcall record (list (or method "POST") url payload))
+    (cond
+     ((and (equal method "GET") (string-suffix-p "/draft_notes" url)) nil)
+     ((equal method "GET")
+      '((sha . "aaaaaaa1111")
+        (web_url . "https://gitlab.test/g/p/-/merge_requests/9")
+        (diff_refs . ((base_sha . "base") (start_sha . "start")
+                      (head_sha . "head")))))
+     (t answer))))
+
+(ert-deftest nitpick-test-forge-gitlab-drafts-then-publishes-the-batch ()
+  "No one request takes a whole review, so comments go out as drafts and one
+publish posts them with the summary and the verdict."
+  (let (requests)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitlab--diffs (lambda (&rest _) nil))
+         (nitpick-forge-gitlab--request (nitpick-test--gitlab-submit-stub
+           (lambda (request) (push request requests)))))
+      (let ((url (nitpick-forge-gitlab-submit
+                  '((host . "gitlab.test") (repo . "g/p") (pr . "9")
+                    (head . "aaaaaaa1111") (verdict . "REQUEST_CHANGES")
+                    (summary . "Not yet.")
+                    (comments . (((path . "a.hs") (line . 12) (side . "RIGHT")
+                                  (body . "one"))
+                                 ((path . "b.hs") (line . 3) (side . "RIGHT")
+                                  (body . "two"))))))))
+        (should (equal url "https://gitlab.test/g/p/-/merge_requests/9")))
+      (let* ((sent (nreverse requests))
+             (drafts (seq-filter (lambda (r) (string-suffix-p "/draft_notes" (nth 1 r)))
+                                 sent))
+             (publish (seq-find (lambda (r)
+                                  (string-suffix-p "/draft_notes/bulk_publish" (nth 1 r)))
+                                sent)))
+        ;; one GET for the drafts already there, then one POST per comment
+        (should (equal (length (seq-filter (lambda (r) (equal (nth 0 r) "POST")) drafts))
+                       2))
+        (should (equal (alist-get 'note (nth 2 (nth 1 drafts))) "one"))
+        (should (equal (alist-get 'reviewer_state (nth 2 publish)) "requested_changes"))
+        (should (equal (alist-get 'note (nth 2 publish)) "Not yet."))
+        ;; the publish is last: a draft written after it would not be in the review
+        (should (equal (nth 1 (car (last sent))) (nth 1 publish)))))))
+
+(ert-deftest nitpick-test-forge-gitlab-omits-an-empty-summary ()
+  (let (requests)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitlab--diffs (lambda (&rest _) nil))
+         (nitpick-forge-gitlab--request (nitpick-test--gitlab-submit-stub
+           (lambda (request) (push request requests)))))
+      (nitpick-forge-gitlab-submit
+       '((host . "h") (repo . "o/r") (pr . "9") (head . "aaaaaaa1111")
+         (verdict . "COMMENT") (summary . "")
+         (comments . (((path . "a") (line . 1) (side . "RIGHT") (body . "b"))))))
+      (let ((publish (seq-find (lambda (r)
+                                 (string-suffix-p "/draft_notes/bulk_publish" (nth 1 r)))
+                               requests)))
+        (should-not (assq 'note (nth 2 publish)))))))
+
+(ert-deftest nitpick-test-forge-gitlab-approves-in-a-second-request ()
+  "GitLab keeps approval apart from the review, so APPROVE is two requests -
+and only APPROVE is."
+  (dolist (case '(("APPROVE" . t) ("COMMENT" . nil)))
+    (let (requests)
+      (nitpick-test--with-stubs
+          ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+           (nitpick-forge-gitlab--diffs (lambda (&rest _) nil))
+           (nitpick-forge-gitlab--request (nitpick-test--gitlab-submit-stub
+           (lambda (request) (push request requests)))))
+        (nitpick-forge-gitlab-submit
+         `((host . "h") (repo . "o/r") (pr . "9") (head . "aaaaaaa1111")
+           (verdict . ,(car case)) (summary . "ok") (comments . nil)))
+        (should (eq (and (seq-find (lambda (r) (string-suffix-p "/approve" (nth 1 r)))
+                                   requests)
+                         t)
+                    (cdr case)))))))
+
+(ert-deftest nitpick-test-forge-gitlab-publishes-even-when-approving-fails ()
+  "Approval needs an API the instance may not have licensed.  By then the
+review is posted, so this is a message about an approval, not an error."
+  (let (messaged)
+    (nitpick-test--with-stubs
+        ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+         (nitpick-forge-gitlab--diffs (lambda (&rest _) nil))
+         (message (lambda (format &rest args)
+                    (setq messaged (apply #'format format args))))
+         (nitpick-forge-gitlab--request
+          (lambda (url _token _payload &optional method)
+            (cond
+             ((string-suffix-p "/approve" url) (error "403: forbidden"))
+             ((and (equal method "GET") (string-suffix-p "/draft_notes" url)) nil)
+             ((equal method "GET")
+              '((sha . "aaaaaaa1111") (web_url . "https://u")
+                (diff_refs . nil)))
+             (t nil)))))
+      (should (equal (nitpick-forge-gitlab-submit
+                      '((host . "h") (repo . "o/r") (pr . "9")
+                        (head . "aaaaaaa1111") (verdict . "APPROVE")
+                        (summary . "ok") (comments . nil)))
+                     "https://u"))
+      (should (string-match-p "could not be approved" messaged)))))
+
+(ert-deftest nitpick-test-forge-gitlab-offers-to-discard-drafts-in-the-way ()
+  "Drafts already on the merge request would be published by this review, so
+they are asked about - and a no stops the submit rather than posting them."
+  (let (requests)
+    (nitpick-test--with-stubs
+        ((yes-or-no-p (lambda (&rest _) t))
+         (nitpick-forge-gitlab--request
+          (lambda (url _token _payload &optional method)
+            (push (list (or method "POST") url) requests)
+            (and (equal method "GET") '(((id . 3)) ((id . 7)))))))
+      (nitpick-forge-gitlab--clear-drafts "h" "o/r" "9" "tok")
+      (should (equal (seq-filter (lambda (r) (equal (nth 0 r) "DELETE"))
+                                 (nreverse requests))
+                     '(("DELETE" "https://h/api/v4/projects/o%2Fr/merge_requests/9/draft_notes/3")
+                       ("DELETE" "https://h/api/v4/projects/o%2Fr/merge_requests/9/draft_notes/7"))))))
+  (nitpick-test--with-stubs
+      ((yes-or-no-p (lambda (&rest _) nil))
+       (nitpick-forge-gitlab--request
+        (lambda (_url _token _payload &optional method)
+          (if (equal method "DELETE")
+              (error "should not delete what it was told to keep")
+            '(((id . 3)))))))
+    (should-error (nitpick-forge-gitlab--clear-drafts "h" "o/r" "9" "tok")
+                  :type 'user-error)))
+
+(ert-deftest nitpick-test-forge-gitlab-refuses-a-review-the-mr-has-moved-past ()
+  "The head check lives in the publish path, so no driver can skip it."
+  (nitpick-test--with-stubs
+      ((nitpick-forge-gitlab--token (lambda (&rest _) "tok"))
+       (nitpick-forge-gitlab--request
+        (lambda (_url _token _payload &optional method)
+          (if (equal method "GET")
+              '((sha . "bbbbbbb2222") (web_url . "https://u") (diff_refs . nil))
+            (error "should not post against a head the review is not on")))))
+    (let ((err (should-error
+                (nitpick-forge-gitlab-submit
+                 '((host . "h") (repo . "o/r") (pr . "9") (head . "aaaaaaa1111")
+                   (verdict . "COMMENT") (summary . "s") (comments . nil)))
+                :type 'user-error)))
+      (should (string-match-p "nitpick-rebase" (error-message-string err))))))
+
+(ert-deftest nitpick-test-forge-gitlab-takes-the-token-from-the-environment ()
+  (nitpick-test--with-stubs
+      ((getenv (lambda (name) (and (equal name "GITLAB_TOKEN") "tok-gl"))))
+    (should (equal (nitpick-forge-gitlab--token "gitlab.com") "tok-gl"))))
+
+(ert-deftest nitpick-test-forge-gitlab-is-the-driver-for-a-gitlab-host ()
+  (should (eq (nitpick-forge-driver "gitlab.com") #'nitpick-forge-gitlab-submit)))
 
 (ert-deftest nitpick-test-forge-cli-json-answers-nil-on-failure ()
   (nitpick-test--with-stubs

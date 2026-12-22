@@ -203,18 +203,21 @@ the number from whichever client answers for that host, per
 | --- | --- |
 | github.com | `gh pr view`, or `gh pr list --head` from outside the checkout |
 | Forgejo, Gitea, Codeberg | The API, over the token the driver already holds |
-| gitlab.com | `glab mr list --source-branch`, reading the `iid` |
+| gitlab.com | The API, over the token the driver already holds, reading the `iid` |
 
 A host with no finder is not an error, and neither is a forge that cannot be
 reached: nitpick asks for the number instead. Finding it is a convenience on the
 way to drafting, and drafting has to work with the network down.
 
-`tea` is deliberately not used for Forgejo. It is not installed here, and it
-would be a second place holding the token the driver already has.
+No forge CLI is used beyond `gh`. `tea` and `fj` are not installed here, and
+either would be a second place holding the token the Forgejo driver already has.
+`glab` is installed, and still not used: `glab mr list` takes no host, reading
+one from the checkout or the environment, and glab withholds a token from the
+environment unless the host is also in its own configuration file - a file no
+module can write, because glab demands mode 0600 and keeps its own state in it.
 
-Drafting against a host nitpick cannot submit to, which is gitlab.com today,
-works and says so once per session rather than letting you find out at submit
-time.
+Drafting against a host nitpick cannot submit to works, and says so once per
+session rather than letting you find out at submit time.
 
 ## Posting a review document
 
@@ -297,6 +300,34 @@ worth knowing:
 - The token is `$FORGEJO_ACCESS_TOKEN`, or an `auth-source` entry for the host -
   the environment first, since that is how the token already reaches scripts
   here.
+
+GitLab is the third driver, and the only one that cannot post a review in a
+single request. Each comment is written as a **draft note**, invisible on the
+merge request until published, and one `draft_notes/bulk_publish` then posts the
+batch with the summary and the verdict together. So a failure part way leaves
+drafts and no review, never half a review - and the next submit finds those
+drafts, says how many there are, and offers to discard them. Further differences
+from the other two:
+
+- A project is one URL-encoded path segment, `group%2Fsub%2Fproject`, so a
+  nested group works and the path is never split into owner and name.
+- A position needs `base_sha`, `start_sha` and `head_sha` from the merge
+  request's `diff_refs`, and the same GET supplies the head for the staleness
+  check below.
+- **An unchanged line needs both line numbers.** GitLab takes `new_line` alone
+  for an added line and `old_line` alone for a removed one, but wants both for a
+  line neither side changed - which is most of what a review anchored on the
+  files on disk comments on. The driver reads the merge request's diff once and
+  pairs the numbers itself; a file GitLab collapsed carries no diff text, so its
+  comments go out on one side and the API decides.
+- There is no range, so a range comment is posted on the line it ends at, as on
+  Gitea.
+- Approval is a separate `approve` request, and it belongs to an API an instance
+  may not have licensed. It runs after the review is published, so a refusal is
+  a message about a missing approval rather than an error about a review that
+  did land. The verdict itself is already recorded: `reviewer_state` is
+  `requested_changes` for REQUEST_CHANGES and `reviewed` otherwise.
+- The token is `$GITLAB_TOKEN`, or an `auth-source` entry for the host.
 
 Anything the API does not call success is an error carrying what it said. A
 rejected review is never reported as a published one.
@@ -402,7 +433,7 @@ gutimore/dotless#9 is on bbbbbbb, the review on aaaaaaa: fetch, then `nitpick-re
 It lives inside the publish path on purpose. No driver can forget it, and there
 is no window between checking and posting. It costs github.com nothing - the
 query that fetches the pull request's node id returns its head alongside - and
-Forgejo one extra GET, on the one request that writes.
+Forgejo and GitLab one extra GET, on the one request that writes.
 
 Because that check is authoritative, the local one never prompts for a worktree
 during a submit. A document with no `#+NITPICK_WORKTREE:` is simply not checked

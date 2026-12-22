@@ -22,6 +22,7 @@
 (require 'json)
 (require 'url)
 (require 'url-http)
+(require 'url-util)
 (require 'auth-source)
 (require 'format-spec)
 
@@ -37,14 +38,17 @@
 (defcustom nitpick-forge-drivers
   '(("github.com"       . nitpick-forge-github-submit)
     ("codeberg.org"     . nitpick-forge-gitea-submit)
-    ("git.gutimore.net" . nitpick-forge-gitea-submit))
+    ("git.gutimore.net" . nitpick-forge-gitea-submit)
+    ("gitlab.com"       . nitpick-forge-gitlab-submit))
   "What posts a review, by the host its document names.
 Each entry is (HOST . FUNCTION).  FUNCTION is called with the review alist
 `nitpick-export-review' builds and returns the URL of what it posted, or nil
 when the forge names none.
 
-Every Forgejo and Gitea instance speaks the same API, so adding one is adding
-its host here against `nitpick-forge-gitea-submit'."
+Every instance of a given forge speaks the same API, so adding one is adding
+its host here against the driver its kind already has:
+`nitpick-forge-gitea-submit' for Forgejo and Gitea,
+`nitpick-forge-gitlab-submit' for GitLab."
   :type '(alist :key-type (string :tag "Host")
                 :value-type (function :tag "Driver"))
   :group 'nitpick-forge)
@@ -173,6 +177,50 @@ has already raised by the time this runs."
       (user-error "Not submitted"))))
   review)
 
+;;;; Talking to an API directly
+
+(defun nitpick-forge--token (host env)
+  "Return an API token for HOST, from the variable named ENV or `auth-source'.
+Signals when there is none.  The environment first, because that is how these
+tokens are already handed to scripts; `auth-source' after it, for a machine
+line in ~/.authinfo.gpg."
+  (or (let ((value (getenv env)))
+        (and value (not (string-empty-p value)) value))
+      (let ((found (car (auth-source-search :host host :max 1 :require '(:secret)))))
+        (when found
+          (let ((secret (plist-get found :secret)))
+            (if (functionp secret) (funcall secret) secret))))
+      (user-error "No API token for %s: set $%s or add it to auth-source" host env)))
+
+(defun nitpick-forge--request (url auth payload &optional method)
+  "Send PAYLOAD to URL with AUTH by METHOD (POST by default); return the body.
+AUTH is the (HEADER . VALUE) pair the forge authenticates by, since Forgejo and
+GitLab disagree on which header that is.  Signals on any status the API does
+not call success, with what it said, so a rejected review is never reported as
+a published one."
+  (let* ((url-request-method (or method "POST"))
+         (url-request-extra-headers
+          `(("Content-Type" . "application/json")
+            ("Accept" . "application/json")
+            ,auth))
+         (url-request-data (and payload
+                                (encode-coding-string (json-encode payload) 'utf-8)))
+         (buffer (url-retrieve-synchronously url t)))
+    (unless buffer (error "No answer from %s" url))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (let ((status (and (re-search-forward "\\`HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
+                             (string-to-number (match-string 1))))
+                (body (buffer-substring-no-properties
+                       (min (1+ (or url-http-end-of-headers (point-min))) (point-max))
+                       (point-max))))
+            (unless (and status (<= 200 status) (< status 300))
+              (error "%s said %s: %s" url (or status "nothing") (string-trim body)))
+            (unless (string-empty-p (string-trim body))
+              (json-parse-string body :object-type 'alist :array-type 'list))))
+      (kill-buffer buffer))))
+
 ;;;; GitHub
 
 (defun nitpick-forge-github--pull-request (owner name number)
@@ -257,17 +305,8 @@ between two comments."
   :group 'nitpick-forge)
 
 (defun nitpick-forge-gitea--token (host)
-  "Return an API token for HOST, or signal that there is none.
-The environment first, because that is how this token is already handed to
-scripts; `auth-source' after it, for a machine line in ~/.authinfo.gpg."
-  (or (let ((env (getenv nitpick-forge-gitea-token-env)))
-        (and env (not (string-empty-p env)) env))
-      (let ((found (car (auth-source-search :host host :max 1 :require '(:secret)))))
-        (when found
-          (let ((secret (plist-get found :secret)))
-            (if (functionp secret) (funcall secret) secret))))
-      (user-error "No API token for %s: set $%s or add it to auth-source"
-                  host nitpick-forge-gitea-token-env)))
+  "Return an API token for HOST, or signal that there is none."
+  (nitpick-forge--token host nitpick-forge-gitea-token-env))
 
 (defun nitpick-forge-gitea--event (verdict)
   "Return VERDICT as the review state Gitea names it.
@@ -311,31 +350,9 @@ be read is not evidence that the review is stale."
     (alist-get 'sha (alist-get 'head answer))))
 
 (defun nitpick-forge-gitea--request (url token payload &optional method)
-  "Send PAYLOAD to URL as TOKEN by METHOD (POST by default); return the body.
-Signals on any status the API does not call success, with what it said, so a
-rejected review is never reported as a published one."
-  (let* ((url-request-method (or method "POST"))
-         (url-request-extra-headers
-          `(("Content-Type" . "application/json")
-            ("Accept" . "application/json")
-            ("Authorization" . ,(concat "token " token))))
-         (url-request-data (and payload
-                                (encode-coding-string (json-encode payload) 'utf-8)))
-         (buffer (url-retrieve-synchronously url t)))
-    (unless buffer (error "No answer from %s" url))
-    (unwind-protect
-        (with-current-buffer buffer
-          (goto-char (point-min))
-          (let ((status (and (re-search-forward "\\`HTTP/[0-9.]+ \\([0-9]+\\)" nil t)
-                             (string-to-number (match-string 1))))
-                (body (buffer-substring-no-properties
-                       (min (1+ (or url-http-end-of-headers (point-min))) (point-max))
-                       (point-max))))
-            (unless (and status (<= 200 status) (< status 300))
-              (error "%s said %s: %s" url (or status "nothing") (string-trim body)))
-            (unless (string-empty-p (string-trim body))
-              (json-parse-string body :object-type 'alist :array-type 'list))))
-      (kill-buffer buffer))))
+  "Send PAYLOAD to URL as TOKEN by METHOD (POST by default); return the body."
+  (nitpick-forge--request url (cons "Authorization" (concat "token " token))
+                          payload method))
 
 (defun nitpick-forge-gitea-find-pr (host repo branch)
   "Return the open pull request of REPO from BRANCH on HOST, or nil.
@@ -352,15 +369,6 @@ by head branch across versions, so the matching is done here."
                      (let ((number (alist-get 'number pr)))
                        (and (numberp number) number))))
               answer)))
-
-(defun nitpick-forge-gitlab-find-pr (_host repo branch)
-  "Return the open merge request of REPO from BRANCH, or nil.
-GitLab numbers a merge request per project, as `iid\='.  Drafting against
-GitLab works; submitting to it has no driver yet."
-  (nitpick-forge--first-number
-   (nitpick-forge--cli-json "glab" "mr" "list" "--repo" repo
-                            "--source-branch" branch "--output" "json")
-   'iid))
 
 (defun nitpick-forge-gitea-submit (review)
   "Post REVIEW to the Forgejo or Gitea instance it names, returning its URL.
@@ -384,6 +392,203 @@ an event, so the review is published as a unit."
      review (nitpick-forge-gitea--head host (car repo) (cdr repo)
                                        (alist-get 'pr review) token))
     (alist-get 'html_url (nitpick-forge-gitea--request url token payload))))
+
+;;;; GitLab
+
+(defcustom nitpick-forge-gitlab-token-env "GITLAB_TOKEN"
+  "Environment variable holding the API token, tried before `auth-source'."
+  :type 'string
+  :group 'nitpick-forge)
+
+(defun nitpick-forge-gitlab--token (host)
+  "Return an API token for HOST, or signal that there is none."
+  (nitpick-forge--token host nitpick-forge-gitlab-token-env))
+
+(defun nitpick-forge-gitlab--request (url token payload &optional method)
+  "Send PAYLOAD to URL as TOKEN by METHOD (POST by default); return the body."
+  (nitpick-forge--request url (cons "PRIVATE-TOKEN" token) payload method))
+
+(defun nitpick-forge-gitlab--project-url (host repo)
+  "Return the API endpoint of the REPO project on HOST.
+GitLab takes a project as its whole path in one URL-encoded segment, so a
+nested group needs no splitting - and must not be split, which is why this
+does not go through `nitpick-forge--split-repo'."
+  (format "https://%s/api/v4/projects/%s" host (url-hexify-string repo)))
+
+(defun nitpick-forge-gitlab--mr-url (host repo mr)
+  "Return the endpoint describing MR of REPO on HOST."
+  (format "%s/merge_requests/%s" (nitpick-forge-gitlab--project-url host repo) mr))
+
+(defun nitpick-forge-gitlab--reviewer-state (verdict)
+  "Return VERDICT as the reviewer state GitLab publishes a review with.
+GitLab keeps approval apart from the review, so there is no approving state
+here: approving is the extra request `nitpick-forge-gitlab--approve' makes."
+  (pcase verdict
+    ((or "COMMENT" "APPROVE") "reviewed")
+    ("REQUEST_CHANGES" "requested_changes")
+    (_ (user-error "Not a review verdict: %s" verdict))))
+
+(defun nitpick-forge-gitlab--pairs (diff)
+  "Return (NEW->OLD . OLD->NEW) line tables for the unified DIFF of one file.
+Only a line both sides have is in either table.  That is what distinguishes a
+comment on an unchanged line, which GitLab wants told with both numbers, from
+one on a line only this side has, which it wants told with only its own."
+  (let ((new->old (make-hash-table))
+        (old->new (make-hash-table))
+        (old 0)
+        (new 0))
+    (dolist (line (split-string (or diff "") "\n"))
+      (cond
+       ((string-match "\\`@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? \\+\\([0-9]+\\)" line)
+        (setq old (string-to-number (match-string 1 line))
+              new (string-to-number (match-string 2 line))))
+       ((string-prefix-p "+" line) (setq new (1+ new)))
+       ((string-prefix-p "-" line) (setq old (1+ old)))
+       ((string-prefix-p " " line)
+        (puthash new old new->old)
+        (puthash old new old->new)
+        (setq old (1+ old)
+              new (1+ new)))))
+    (cons new->old old->new)))
+
+(defun nitpick-forge-gitlab--diffs (host repo mr token)
+  "Return every diff entry of MR of REPO on HOST.
+Paged through to the end: a page short of what was asked for is the last one,
+so this needs no response header to know when to stop."
+  (let ((per-page 100)
+        (page 1)
+        (entries nil)
+        (more t))
+    (while more
+      (let ((batch (nitpick-forge-gitlab--request
+                    (format "%s/diffs?per_page=%d&page=%d"
+                            (nitpick-forge-gitlab--mr-url host repo mr) per-page page)
+                    token nil "GET")))
+        (setq entries (append entries batch)
+              more (and batch (= (length batch) per-page))
+              page (1+ page))))
+    entries))
+
+(defun nitpick-forge-gitlab--files (entries)
+  "Return what ENTRIES, the diff of a merge request, says about each file.
+Keyed by both paths, so a comment naming either side of a rename finds it.  The
+value is (OLD-PATH NEW-PATH NEW->OLD . OLD->NEW).  A file GitLab collapsed
+carries no diff text, so its tables come out empty and its comments are posted
+on one side."
+  (let ((files nil))
+    (dolist (entry entries files)
+      (let* ((old-path (alist-get 'old_path entry))
+             (new-path (alist-get 'new_path entry))
+             (pairs (nitpick-forge-gitlab--pairs (alist-get 'diff entry)))
+             (file (list old-path new-path (car pairs) (cdr pairs))))
+        (dolist (path (delete-dups (delq nil (list new-path old-path))))
+          (push (cons path file) files))))))
+
+(defun nitpick-forge-gitlab--position (comment files refs)
+  "Return the diff position COMMENT anchors on, against REFS.
+FILES is what `nitpick-forge-gitlab--files' returned.  GitLab has no range, so
+a range is posted on the line it ends at, as on Gitea.  Both paths go in every
+position because a renamed file is two paths and GitLab asks for both."
+  (let* ((path (alist-get 'path comment))
+         (line (alist-get 'line comment))
+         (left (equal (alist-get 'side comment) "LEFT"))
+         (file (alist-get path files nil nil #'equal))
+         (paired (and file (gethash line (if left (nth 3 file) (nth 2 file))))))
+    `((position_type . "text")
+      (base_sha . ,(alist-get 'base_sha refs))
+      (start_sha . ,(alist-get 'start_sha refs))
+      (head_sha . ,(alist-get 'head_sha refs))
+      (old_path . ,(or (nth 0 file) path))
+      (new_path . ,(or (nth 1 file) path))
+      ,@(if left
+            `((old_line . ,line) ,@(and paired `((new_line . ,paired))))
+          `((new_line . ,line) ,@(and paired `((old_line . ,paired))))))))
+
+(defun nitpick-forge-gitlab--clear-drafts (host repo mr token)
+  "Discard the unpublished draft notes on MR of REPO on HOST, having asked.
+A review is published out of whatever drafts the merge request holds, so drafts
+left by a submit that failed part way would be posted along with this one - and
+drafts written in the web UI would be posted without being seen here.  Neither
+is this command's to throw away silently, so it asks, and stops when told no."
+  (let ((drafts (nitpick-forge-gitlab--request
+                 (format "%s/draft_notes" (nitpick-forge-gitlab--mr-url host repo mr))
+                 token nil "GET")))
+    (when drafts
+      (unless (yes-or-no-p
+               (format "%s#%s has %d unpublished draft note(s), which would be posted too.  Discard them? "
+                       repo mr (length drafts)))
+        (user-error "Not submitted"))
+      (dolist (draft drafts)
+        (nitpick-forge-gitlab--request
+         (format "%s/draft_notes/%s" (nitpick-forge-gitlab--mr-url host repo mr)
+                 (alist-get 'id draft))
+         token nil "DELETE")))))
+
+(defun nitpick-forge-gitlab--approve (host repo mr token)
+  "Approve MR of REPO on HOST, or say why it could not be approved.
+GitLab keeps approval apart from the review, and the endpoint belongs to an
+API its instance may not have licensed.  By the time this runs the review is
+published, so a refusal here is a message about a missing approval rather than
+an error about a review that did land."
+  (condition-case err
+      (nitpick-forge-gitlab--request
+       (format "%s/approve" (nitpick-forge-gitlab--mr-url host repo mr)) token nil)
+    (error (message "Review published, but %s#%s could not be approved: %s"
+                    repo mr (error-message-string err)))))
+
+(defun nitpick-forge-gitlab-submit (review)
+  "Post REVIEW to the GitLab instance it names, returning the URL of its MR.
+GitLab has no one request that takes a whole review, so each comment is written
+as a draft note - invisible until published - and one `bulk_publish' then posts
+the batch with the summary and the verdict together.  Failing part way leaves
+drafts and no review, which the next submit offers to discard; it cannot leave
+half a review published."
+  (nitpick-forge--postable review)
+  (let* ((host (alist-get 'host review))
+         (repo (alist-get 'repo review))
+         (mr (alist-get 'pr review))
+         (token (nitpick-forge-gitlab--token host))
+         (url (nitpick-forge-gitlab--mr-url host repo mr))
+         (merge-request (nitpick-forge-gitlab--request url token nil "GET"))
+         (refs (alist-get 'diff_refs merge-request))
+         (comments (alist-get 'comments review))
+         (body (or (alist-get 'summary review) "")))
+    (nitpick-forge--require-current review (alist-get 'sha merge-request))
+    (nitpick-forge-gitlab--clear-drafts host repo mr token)
+    ;; The diff is read once, and only when there is something to anchor: every
+    ;; position carries the line the other side has for it.
+    (let ((files (and comments
+                      (nitpick-forge-gitlab--files
+                       (nitpick-forge-gitlab--diffs host repo mr token)))))
+      (dolist (comment comments)
+        (nitpick-forge-gitlab--request
+         (format "%s/draft_notes" url) token
+         `((note . ,(alist-get 'body comment))
+           (position . ,(nitpick-forge-gitlab--position comment files refs))))))
+    (nitpick-forge-gitlab--request
+     (format "%s/draft_notes/bulk_publish" url) token
+     `((reviewer_state . ,(nitpick-forge-gitlab--reviewer-state
+                           (alist-get 'verdict review)))
+       ,@(unless (string-empty-p body) `((note . ,body)))))
+    (when (equal (alist-get 'verdict review) "APPROVE")
+      (nitpick-forge-gitlab--approve host repo mr token))
+    (alist-get 'web_url merge-request)))
+
+(defun nitpick-forge-gitlab-find-pr (host repo branch)
+  "Return the open merge request of REPO from BRANCH on HOST, or nil.
+GitLab numbers a merge request per project, as `iid\='.
+
+Over the API rather than `glab\=', for two reasons: `glab mr list\=' takes no
+host, reading one from the checkout or the environment, so it cannot be pointed
+at HOST; and glab withholds a token from the environment unless the host is
+also in its own configuration file, which is a file no module can write."
+  (nitpick-forge--first-number
+   (nitpick-forge-gitlab--request
+    (format "%s/merge_requests?state=opened&source_branch=%s&per_page=1"
+            (nitpick-forge-gitlab--project-url host repo)
+            (url-hexify-string branch))
+    (nitpick-forge-gitlab--token host) nil "GET")
+   'iid))
 
 ;;;; Dispatch
 

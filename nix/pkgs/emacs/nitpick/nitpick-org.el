@@ -175,8 +175,8 @@ the document, or start a second one beside it."
   "Return the pull request context for the repository at ROOT.
 The host and repository come from the remote.  The number comes from the
 forge, through whichever client answers for that host - `gh\=' for github.com,
-the API for Forgejo and Gitea, `glab\=' for GitLab - and from the minibuffer
-when none of them does, which is what keeps this usable offline."
+the API for Forgejo, Gitea and GitLab - and from the minibuffer when none of
+them does, which is what keeps this usable offline."
   (let* ((default-directory root)
          (remote (nitpick--remote))
          (url (or (magit-git-string "remote" "get-url" remote)
