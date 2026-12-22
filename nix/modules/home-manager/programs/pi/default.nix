@@ -33,6 +33,20 @@ let
   settings = {
     skills = [ "${knowledge.skillsDir}" ];
   };
+
+  keybindings = {
+    "$schema" = "https=//pi.dev/schemas/keybindings.schema.json";
+    "tui.altScreen.halfPageUp" = "ctrl+u";
+    "tui.altScreen.halfPageDown" = "ctrl+d";
+    "tui.altScreen.pageUp" = [
+      "ctrl+b"
+      "pageUp"
+    ];
+    "tui.altScreen.pageDown" = [
+      "ctrl+f"
+      "pageDown"
+    ];
+  };
 in
 {
   home.packages = [ pkgs.pi-coding-agent ];
@@ -40,6 +54,7 @@ in
   home.file = {
     ".pi/agent/models.json".source = jsonFormat.generate "pi-models.json" models;
     ".pi/agent/settings.json".source = jsonFormat.generate "pi-settings.json" settings;
+    ".pi/agent/keybindings.json".source = jsonFormat.generate "pi-keybindings.json" keybindings;
 
     # Shared global rules + preamble. Pi reads AGENTS.md; keep the global copy in
     # its config root. (MCP wiring for Pi is a follow-up: its settings schema has
