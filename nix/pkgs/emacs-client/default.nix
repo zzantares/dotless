@@ -72,4 +72,11 @@ runCommandLocal "emacs-client-app"
     cp ${emacs}/Applications/Emacs.app/Contents/Resources/Emacs.icns \
       "$app/Contents/Resources/applet.icns"
     setstr CFBundleIconFile applet
+
+    # Drop the stock applet script icon so that the Emacs Doom icon is used instead
+    rm "$app/Contents/Resources/Assets.car" "$app/Contents/Resources/droplet.icns"
+    pb "Delete :CFBundleIconName"
+
+    # Reseal since the previous change invalidates signature
+    /usr/bin/codesign --force --sign - "$app"
   ''
