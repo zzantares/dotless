@@ -261,6 +261,43 @@ any remain."
              (substring new 0 (min 7 (length new))) moved stale
              (if (> already 0) (format ", %d already there" already) ""))))
 
+;;;###autoload
+(defun nitpick-rebase-file (file)
+  "Re-anchor the review document FILE, and return what it did as a string.
+The entry point for a caller outside Emacs - `nitpick --rebase' is this over
+`emacsclient' - so it settles the three things such a caller cannot:
+
+FILE need not be open, and a buffer opened for it here is closed again rather
+than left in whatever workspace happened to be current.  A buffer with unsaved
+changes stops it: `nitpick-rebase' saves, and a half-written comment is not
+something to commit on someone else's behalf.  Nothing to do is answered for
+rather than signalled over, and so is anything that would otherwise be asked
+in a minibuffer no caller of this can see."
+  (let* ((file (expand-file-name file))
+         (open (find-buffer-visiting file))
+         (buf (or open (find-file-noselect file))))
+    (unwind-protect
+        ;; Plain text: what is read out of an Org buffer carries properties,
+        ;; and a caller reading this off emacsclient is handed `#("..."' then.
+        (substring-no-properties
+         (with-current-buffer buf
+           (unless (derived-mode-p 'org-mode) (org-mode))
+           (cond
+            ((buffer-modified-p)
+             (user-error "%s has unsaved changes: save it first" (buffer-name)))
+            ;; Before anything reads it: without one, `nitpick-rebase' asks for
+            ;; the worktree, and a prompt in a daemon is a wedged daemon.
+            ((not (nitpick-drift--worktree-noprompt nil))
+             (user-error "%s names no #+NITPICK_WORKTREE: to re-anchor against"
+                         (buffer-name)))
+            ((not (nitpick-drift-behind))
+             (format "nothing to re-anchor: already on %s"
+                     (nitpick-drift--document-head)))
+            (t (nitpick-rebase)))))
+      ;; Never over a modified buffer: killing one asks, which is the prompt
+      ;; this function exists to avoid.
+      (unless (or open (buffer-modified-p buf)) (kill-buffer buf)))))
+
 (defun nitpick-drift--worktree-noprompt (_review)
   "Return the worktree recorded in this document, without asking for one."
   (let ((nitpick-drift-worktree-functions nil))

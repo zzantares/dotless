@@ -22,6 +22,11 @@ usage:
                                          or number (GitHub; `gh' fetches it)
   nitpick --review <dir> --base <rev>    review the worktree at <dir> against
                                          <rev> - any forge, no patch fetched
+  nitpick --find [<pull request>]        print the review document(s) of one
+                                         named by URL, owner/repo#N or number;
+                                         with none, those with stale comments
+  nitpick --rebase <document.org>        re-anchor a review document on its
+                                         worktree's head (`M-x nitpick-rebase')
 EOF
 }
 
@@ -37,13 +42,27 @@ source "$DOTLESS_SH_LIB/emacs.sh"
 pr=""
 review=""
 base=""
+rebase=""
+find_spec=""
+finding=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		-h | --help)
 			usage
 			exit 0
 			;;
-		--pr | --review | --base)
+		# The one flag whose value is optional: with no pull request named,
+		# `--find' answers with the reviews that have something outstanding.
+		--find)
+			finding=1
+			if [[ -n "${2:-}" && "$2" != -* ]]; then
+				find_spec="$2"
+				shift 2
+			else
+				shift
+			fi
+			;;
+		--pr | --review | --base | --rebase)
 			value="${2:-}"
 			[[ -n "$value" && "$value" != -* ]] || {
 				usage
@@ -53,6 +72,7 @@ while [[ $# -gt 0 ]]; do
 				--pr) pr="$value" ;;
 				--review) review="$value" ;;
 				--base) base="$value" ;;
+				--rebase) rebase="$value" ;;
 			esac
 			shift 2
 			;;
@@ -67,7 +87,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 # One mode at a time, and `--review' is the only one `--base' means anything to.
-[[ -n "$pr" && -n "$review" ]] && {
+modes=0
+[[ -n "$pr" ]] && modes=$((modes + 1))
+[[ -n "$review" ]] && modes=$((modes + 1))
+[[ -n "$rebase" ]] && modes=$((modes + 1))
+[[ "$finding" == 1 ]] && modes=$((modes + 1))
+[[ $modes -gt 1 ]] && {
 	usage
 	exit 2
 }
@@ -76,6 +101,133 @@ if [[ -n "$review" ]]; then
 	[[ -d "$review" ]] || die "not a directory: $review"
 elif [[ -n "$base" ]]; then
 	die "--base belongs to --review"
+fi
+
+# A path can hold a backslash or a quote, and the form below is built as text.
+elisp_string() {
+	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"]/\\&/g')"
+}
+
+# Where the review documents live. `nitpick-org-directory' is the authority;
+# this is its default, overridable for anyone who moved it.
+review_dir() {
+	printf '%s' "${NITPICK_ORG_DIR:-$HOME/Documents/org/nitpick}"
+}
+
+# host and owner/repo out of a git remote URL, as `<host> <path>'. The three
+# spellings git takes: https://host/o/r.git, git@host:o/r.git and
+# ssh://git@host:2222/o/r - so a port is a port only when there was a scheme,
+# since `host:123/r' with none of one is a path.
+split_remote() {
+	local url="$1" scheme=0 rest host path
+	[[ "$url" == *://* ]] && scheme=1
+	url="${url%.git}"
+	url="${url%/}"
+	rest="${url#*://}"
+	rest="${rest#*@}"
+	host="${rest%%[:/]*}"
+	path="${rest#"$host"}"
+	path="${path#:}"
+	if [[ "$scheme" == 1 && "$path" == [0-9]*/* && "${path%%/*}" =~ ^[0-9]+$ ]]; then
+		path="${path#*/}"
+	fi
+	path="${path#/}"
+	[[ -n "$host" && -n "$path" ]] || return 1
+	printf '%s %s' "$host" "$path"
+}
+
+# Every document of <path> numbered <n>, by number alone: the branch half of the
+# name is there to read, and a branch renamed mid-review must not hide the file.
+find_documents() {
+	local host="$1" path="$2" n="$3" dir
+	if [[ -n "$host" ]]; then
+		dir="$(review_dir)/$host/$path"
+		find "$dir" -maxdepth 1 \( -name "$n-*.org" -o -name "$n.org" \) 2>/dev/null
+	else
+		# No host to go on - the same repository path under any forge.
+		find "$(review_dir)" \( -path "*/$path/$n-*.org" -o -path "*/$path/$n.org" \) \
+			2>/dev/null
+	fi
+}
+
+# `--find': the filesystem and git, never Emacs. Which document a pull request
+# has is not a question a daemon should have to be up to answer.
+nitpick_find() {
+	local spec="$1" host="" path="" n="" base remote
+	if [[ -z "$spec" ]]; then
+		# Nothing named: the reviews with something outstanding in them.
+		grep -rl 'NITPICK_DRIFT: stale' "$(review_dir)" 2>/dev/null ||
+			die "no review has stale comments under $(review_dir)"
+		return 0
+	fi
+	case "$spec" in
+		*.org)
+			[[ -r "$spec" ]] || die "cannot read $spec"
+			realpath "$spec"
+			return 0
+			;;
+		*://*)
+			# .../pull/N, .../pulls/N and .../-/merge_requests/N, which is
+			# every spelling `nitpick-forge-pr-url-formats' writes.
+			n="${spec##*/}"
+			base="${spec%/*}"
+			base="${base%/pull}"
+			base="${base%/pulls}"
+			base="${base%/merge_requests}"
+			base="${base%/-}"
+			read -r host path <<<"$(split_remote "$base")" ||
+				die "no host and repository in $spec"
+			;;
+		*/*)
+			# owner/repo#N, and owner/repo/N for a path pasted without it.
+			n="${spec##*[#/]}"
+			path="${spec%[#/]"$n"}"
+			;;
+		*)
+			n="$spec"
+			;;
+	esac
+	[[ "$n" =~ ^[0-9]+$ ]] || die "not a pull request number: ${n:-$spec}"
+	if [[ -z "$path" ]]; then
+		remote="$(git remote get-url "${NITPICK_REMOTE:-origin}" 2>/dev/null)" ||
+			die "no git remote here: name the repository, the URL or the document"
+		read -r host path <<<"$(split_remote "$remote")" ||
+			die "no host and repository in $remote"
+	fi
+	local found
+	found="$(find_documents "$host" "$path" "$n")"
+	[[ -n "$found" ]] || die "no review document for $path#$n under $(review_dir)"
+	printf '%s\n' "$found"
+}
+
+if [[ "$finding" == 1 ]]; then
+	nitpick_find "$find_spec"
+	exit 0
+fi
+
+# `--rebase': the arithmetic half of a re-anchor, run in the Emacs that is
+# probably holding the document open. `nitpick-rebase-file' is what settles the
+# buffer, the unsaved changes and the nothing-to-do case - see its docstring.
+if [[ -n "$rebase" ]]; then
+	[[ -r "$rebase" ]] || die "cannot read $rebase"
+	wt_emacs_daemon 0 ||
+		die "no Emacs daemon answering; run M-x nitpick-rebase in the document"
+	elisp="(nitpick-rebase-file $(elisp_string "$(realpath "$rebase")"))"
+	answer="$(wt_emacsclient 60 --eval "$elisp" 2>&1)" || {
+		case "$answer" in
+			*'*ERROR*'*) die "${answer#*\*ERROR\*: }" ;;
+			"") die "emacsclient said nothing" ;;
+			*) die "$answer" ;;
+		esac
+	}
+	case "$answer" in
+		*'*ERROR*'*) die "${answer#*\*ERROR\*: }" ;;
+	esac
+	# emacsclient prints the elisp value, so a string arrives quoted.
+	answer="${answer#\"}"
+	answer="${answer%\"}"
+	printf '%s\n' "$answer"
+	exit 0
 fi
 
 # The worktree the patch is of, when it is of one: its files are the new side of
@@ -115,11 +267,6 @@ elif [[ $# -gt 0 ]]; then
 	usage
 	exit 2
 fi
-
-# A path can hold a backslash or a quote, and the form below is built as text.
-elisp_string() {
-	printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"]/\\&/g')"
-}
 
 # Probed, never started: an unanswered ping means a wedged Emacs as often as a
 # missing one, and restarting the editor someone works in is not a `git diff`'s

@@ -5,9 +5,9 @@ description: Settle the comments a nitpick review document could not re-anchor b
 
 Decide what happened to review comments whose lines the author rewrote.
 
-`nitpick-rebase` in Emacs has already done the arithmetic: comments whose lines
-merely moved are re-anchored and re-pinned to the new head. What it left is the
-part that is not arithmetic - comments whose lines were rewritten or removed, or
+The arithmetic is already done - by the user in Emacs, or by you, below:
+comments whose lines merely moved are re-anchored and re-pinned to the new
+head. What is left is the part that is not arithmetic - comments whose lines were rewritten or removed, or
 whose file is gone. Each is marked `:NITPICK_DRIFT: stale` and still carries the
 anchor and commit it was written against.
 
@@ -15,142 +15,62 @@ Only those entries are yours. Leave every other entry exactly as it is.
 
 ## Finding the review document
 
-```sh
-/nitpick-rebase                                   # find it yourself
-/nitpick-rebase 447                               # the remote here says which repo
-/nitpick-rebase https://github.com/dlvhdr/gh-dash/pull/447
-/nitpick-rebase ~/Documents/org/nitpick/github.com/dlvhdr/gh-dash/447-table.org
-```
-
-Whatever you were given names one document under `~/Documents/org/nitpick`
-(`nitpick-org-directory`, if the user moved it), laid out as
-`<host>/<owner>/<repo>/<number>-<branch>.org` - or `<number>.org` on a detached
-head. Resolve it before anything else, and say which file you settled on.
-
-| Given | How to resolve it |
-| --- | --- |
-| A path to an `.org` file | Use it. |
-| A pull request URL | The host, owner, repo and number are all in it. |
-| A bare number | The number is it; the host and repo come from the remote. |
-| Nothing | Search for the documents that have stale comments. |
-
-The host and repository, when they are not in what you were given, come from the
-checkout you were called in:
+You were given a path, a pull request URL, a bare number, or nothing at all.
+`nitpick --find` takes any of them:
 
 ```sh
-git remote get-url origin        # or the remote the user names
+nitpick --find 447                         # the remote here says which repo
+nitpick --find https://github.com/dlvhdr/gh-dash/pull/447
+nitpick --find dlvhdr/gh-dash#447
+nitpick --find                             # the reviews with stale comments
 ```
 
-Read the host and the `<owner>/<repo>` path out of that URL. It comes in three
-spellings - `https://host/owner/repo.git`, `git@host:owner/repo.git` and
-`ssh://git@host/owner/repo` - so strip the scheme, any `user@`, any port, and a
-trailing `.git`. A GitLab path can carry subgroups, so keep every segment.
+It prints one path per line and exits non-zero when it finds nothing. No Emacs
+is involved - it is the filesystem and `git remote get-url`.
 
-Then glob, number first, because the branch half of the name is only there to
-read:
-
-```sh
-ls ~/Documents/org/nitpick/<host>/<owner>/<repo>/<number>-*.org \
-   ~/Documents/org/nitpick/<host>/<owner>/<repo>/<number>.org 2>/dev/null
-```
-
-With nothing to go on, find the reviews that have something to settle:
-
-```sh
-grep -rl 'NITPICK_DRIFT: stale' ~/Documents/org/nitpick
-```
-
-Rules for the ambiguous cases:
-
-- **Several files for one number** - a branch renamed mid-review leaves more
-  than one. Prefer the one with stale comments. If more than one still fits, ask.
-- **Several documents with stale comments** - list them and ask which. Never
-  pick for the user.
-- **No file** - say so and stop. A review you cannot find is not a review to
-  guess at.
-- **Confirm the file you found.** Its `#+NITPICK_REPO:` and `#+NITPICK_PR:` must
-  be the repository and number you were asked about. If they are not, you
-  globbed the wrong tree; stop and say so.
-- **The checkout you are in does not have to be the one under review.** The
-  document records its own worktree, and that is the one you read code from. You
-  only used the remote to learn the repository name.
-
-A document with no `NITPICK_DRIFT` entries either never drifted or has not had
-the arithmetic run on it yet. The next section is how to tell which.
+- **More than one path** - a branch renamed mid-review leaves two files for one
+  number, and a bare `--find` answers for every drifted review at once. List
+  them and ask. Never pick for the user.
+- **Nothing** - say what it said and stop. A review you cannot find is not a
+  review to guess at.
+- **A path you were handed** needs no resolving. Check its `#+NITPICK_REPO:`
+  and `#+NITPICK_PR:` are the pull request you were asked about.
 
 ## Run the arithmetic if nobody did
 
 The usual flow is `nitpick-rebase` in Emacs first, you second. When the user
-skipped that, run it for them rather than sending them back - it is idempotent
-and refuses when there is nothing to do.
-
-Compare what the document is anchored on against the checkout it names:
+skipped that, run it for them rather than sending them back:
 
 ```sh
-git -C "$NITPICK_WORKTREE" rev-parse HEAD
+nitpick --rebase <document.org>
 ```
 
-- **Same as `#+NITPICK_HEAD:`** - the arithmetic has nothing to do. Settle the
-  stale entries, if there are any, and leave the head alone.
-- **Different** - the author pushed and nobody re-anchored. Run it, then settle
-  what it leaves behind.
+It answers with one line - `Re-anchored on a6a36b6: 0 moved, 1 stale`, or
+`nothing to re-anchor: already on a6a36b6` when the document is current - and
+exits non-zero with what went wrong otherwise. Run it before reading the
+entries, and say what it reported: how many moved, how many it left stale. The
+user expected to have done this themselves, so do not let it happen silently.
 
-Prefer the user's own Emacs when one is running. Writing the file behind a
-buffer they have open leaves that buffer stale, and their next save would undo
-your work:
+It runs in the Emacs the user already has, over `emacsclient`, and that is the
+whole reason to use it rather than editing the document yourself:
+`nitpick-rebase-file` is what settles the parts a caller outside Emacs cannot.
+The document need not be open; a buffer opened for it is closed again; a buffer
+with unsaved changes stops the run, because re-anchoring saves and a
+half-written comment is not yours to commit; and nothing that would otherwise
+be asked in a minibuffer is ever asked, since a prompt in a daemon is a wedged
+daemon.
 
-```sh
-emacsclient -e '(let* ((f "DOC")
-                       (open (find-buffer-visiting f))
-                       (buf (or open (find-file-noselect f))))
-                  (if (buffer-modified-p buf)
-                      "unsaved changes: ask before touching it"
-                    (unwind-protect (with-current-buffer buf (nitpick-rebase))
-                      (unless open (kill-buffer buf)))))'
-```
+Two refusals to pass straight on to the user rather than work around:
 
-It answers with the count, as a string: `"Re-anchored on a6a36b6: 0 moved, 1
-stale"`. Why it is written that way:
+- **"no Emacs daemon answering"** - the arithmetic is theirs to run, from the
+  document, with `M-x nitpick-rebase`.
+- **"has unsaved changes"** - they are mid-comment. Ask; never save for them.
 
-- **The document does not have to be open.** `find-file-noselect` opens it
-  without showing it - no window, no frame and no workspace changes, whatever
-  the user is looking at.
-- **A buffer you opened, you close.** Opening one and leaving it adds a stray
-  file to whichever workspace happened to be current.
-- **Unsaved changes stop it.** `nitpick-rebase` saves the buffer, so running it
-  over a half-written comment commits that comment to disk and then edits the
-  file underneath it. A capture in progress is the usual reason. Report it and
-  ask; do not save for them.
-- **Emacs is busy while it runs, and that is all.** Elisp is single-threaded, so
-  their editor is unresponsive for as long as the arithmetic takes - which is
-  one `git diff` per comment: a tenth of a second for ten of them. It is not
-  something to warn them about or to ask them to stop typing for.
-
-With no server answering, do it headlessly instead - the package is on the load
-path of the user's Emacs either way:
-
-```sh
-emacs --batch --eval '(progn (require (quote nitpick-drift))
-                             (find-file "DOC") (nitpick-rebase))'
-```
-
-Then:
-
-- **"Already anchored on X"** is not a failure. It means the heads matched after
-  all; in batch it still exits non-zero and prints a backtrace. Ignore both.
-- **Say that you ran it**, and what it reported - how many moved, how many it
-  left stale. The user expected to have done this themselves, so do not let it
-  happen silently.
-- **If you ran it headlessly and the user has the document open**, tell them to
-  revert the buffer before touching it. A batch Emacs is a separate process and
-  knows nothing of their buffer.
-
-What you must not do is move the checkout. `nitpick-rebase` anchors comments
-onto wherever that worktree already is, which is why a stale worktree is not
-something to work around: if the heads match and nothing is marked stale, but
-the user says the author pushed, the fetch is what is missing, not the
-re-anchoring. Say so and stop. Fetching and resetting is `nitpick-refresh`
-(`SPC g V f`), and it is the user's to run, not yours.
+What you must not do is move the checkout. The arithmetic anchors comments onto
+wherever that worktree already is, so if `--rebase` says there is nothing to do
+but the user says the author pushed, the fetch is what is missing. Say so and
+stop: fetching and resetting is `nitpick-refresh` (`SPC g V f`), and it is the
+user's to run, not yours.
 
 ## What the document holds
 
@@ -226,3 +146,7 @@ One per pull request, and these are the parts you work from:
 Report, per entry: path, the decision, and the one-line reason. Then say how many
 are still stale, since the user cannot submit until that is zero or they clear it
 themselves.
+
+Your own edits to the document are file writes, so a buffer the user has open on
+it is now behind. Tell them to revert it. `nitpick --rebase` has no such problem
+- it runs inside their Emacs - but you are not Emacs.

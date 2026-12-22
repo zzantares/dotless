@@ -29,6 +29,7 @@ to, so switching the default takes nothing away.
 | `nitpick-submit` | Publish the drafts with COMMENT / APPROVE / REQUEST_CHANGES |
 | `nitpick-refresh` | Resync the worktree to the PR head after the author pushes |
 | `nitpick-rebase` | Re-anchor the Org review on that head - the document's half of it |
+| `nitpick-rebase-file` | The same, by path, for a caller outside Emacs (`nitpick --rebase`) |
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
@@ -318,9 +319,19 @@ The paired **`nitpick-rebase` agent skill** settles that residue - it ships
 through `agentic/knowledge.nix`, so every harness here has it. Call it with the
 document's path, the pull request's URL, its bare number, or nothing at all: a
 number is read against the remote of the checkout you called it from, and with
-nothing to go on it looks for the reviews that have stale comments. If the
-arithmetic half has not been run, it runs `nitpick-rebase` first - through
-`emacsclient`, so the edit lands in the Emacs holding the document. It reads each
+nothing to go on it looks for the reviews that have stale comments. Both halves
+are commands rather than elisp for it to retype:
+
+```sh
+nitpick --find 447                   # which document is this pull request's?
+nitpick --rebase <document.org>      # the arithmetic, if nobody ran it
+```
+
+`--find` is the filesystem and `git remote get-url`, so it needs no daemon.
+`--rebase` is `nitpick-rebase-file` over `emacsclient`, so the re-anchoring
+lands in the Emacs already holding the document: it opens what is not open,
+closes what it opened, refuses a buffer with unsaved changes, and never reaches
+a prompt - a prompt in a daemon is a wedged daemon. It reads each
 stale comment against the new diff and either re-pins it to lines it has read,
 marks it `addressed`, or leaves it stale saying why. The `src` block is what it
 searches by when the author force-pushed and the old commit is unreachable.

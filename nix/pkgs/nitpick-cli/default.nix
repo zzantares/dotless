@@ -2,6 +2,8 @@
   lib,
   writeShellApplication,
   coreutils,
+  findutils,
+  gnugrep,
   git,
 }:
 
@@ -16,6 +18,8 @@ writeShellApplication {
 
   runtimeInputs = [
     coreutils # mkdir, cat, realpath, basename, timeout
+    findutils # `--find' globs the review tree by number
+    gnugrep # and reads it for the reviews with stale comments
     git # the worktree the patch was piped out of
   ];
 

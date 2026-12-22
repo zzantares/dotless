@@ -4600,6 +4600,57 @@ says, not about line numbers, so neither is remapped."
     (nitpick-test--document (nitpick-test--review-document root new)
       (should-error (nitpick-rebase) :type 'user-error))))
 
+(defmacro nitpick-test--closed-document (text &rest body)
+  "Run BODY with `doc' bound to a review document holding TEXT, unvisited.
+`nitpick-rebase-file' is the entry point for a caller with no buffers at all,
+so what it is handed here is a path and nothing else."
+  (declare (indent 1))
+  `(let ((doc (make-temp-file "nitpick-doc" nil ".org" ,text)))
+     (unwind-protect (progn ,@body)
+       (when (get-file-buffer doc)
+         (with-current-buffer (get-file-buffer doc)
+           (set-buffer-modified-p nil)
+           (kill-buffer)))
+       (delete-file doc))))
+
+(ert-deftest nitpick-test-rebase-file-works-on-a-document-nobody-has-open ()
+  "And leaves no buffer behind: the caller asked to re-anchor, not to read."
+  (nitpick-test--with-repo
+    (nitpick-test--closed-document (nitpick-test--review-document root old)
+      (should (string-match-p "moved" (nitpick-rebase-file doc)))
+      (should-not (find-buffer-visiting doc))
+      (should (string-match-p (format "#\\+NITPICK_HEAD: %s" new)
+                              (with-temp-buffer (insert-file-contents doc)
+                                                (buffer-string)))))))
+
+(ert-deftest nitpick-test-rebase-file-answers-rather-than-signals-when-current ()
+  "Nothing to do is the usual answer, not a failure for a caller to parse."
+  (nitpick-test--with-repo
+    (nitpick-test--closed-document (nitpick-test--review-document root new)
+      (should (string-match-p "nothing to re-anchor" (nitpick-rebase-file doc))))))
+
+(ert-deftest nitpick-test-rebase-file-stops-at-unsaved-changes ()
+  "`nitpick-rebase' saves, and a half-written comment is not ours to commit."
+  (nitpick-test--with-repo
+    (nitpick-test--closed-document (nitpick-test--review-document root old)
+      (find-file doc)
+      (goto-char (point-max))
+      (insert "a draft\n")
+      (should-error (nitpick-rebase-file doc) :type 'user-error)
+      ;; the buffer it was handed is still open, and still theirs
+      (should (buffer-modified-p (find-buffer-visiting doc))))))
+
+(ert-deftest nitpick-test-rebase-file-never-asks-for-a-worktree ()
+  "A prompt in a daemon is a wedged daemon, so a document naming no checkout
+is refused instead of asked about."
+  (nitpick-test--with-repo
+    (nitpick-test--closed-document
+        (replace-regexp-in-string "^#\\+NITPICK_WORKTREE:.*\n" ""
+                                  (nitpick-test--review-document root old))
+      (nitpick-test--with-stubs
+          ((read-directory-name (lambda (&rest _) (error "must not be asked"))))
+        (should-error (nitpick-rebase-file doc) :type 'user-error)))))
+
 (ert-deftest nitpick-test-drift-check-counts-what-is-stale ()
   (nitpick-test--in-review
     (should (equal (alist-get 'stale (nitpick-drift-check t)) 0))
