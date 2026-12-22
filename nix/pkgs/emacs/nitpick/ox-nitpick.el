@@ -58,6 +58,32 @@ cannot carry a language, and a GitHub suggestion is a \"suggestion\" block."
               (or (org-element-property :language src-block) "")
               (if (string-suffix-p "\n" code) code (concat code "\n"))))))
 
+(defun nitpick-export--unfill (text)
+  "Return TEXT with the lines of each paragraph joined back into one.
+A forge renders a single newline inside a comment body as a line break, so
+prose filled at 80 columns arrives broken at every fill column.  The document
+keeps its fill; what is posted is unfilled.
+
+A blank line still separates paragraphs, and a Markdown hard break - a line
+ending in two spaces, which is what an explicit Org line break is by now -
+still breaks."
+  (with-temp-buffer
+    (insert text)
+    (goto-char (point-min))
+    ;; The horizontal whitespace around the newline goes with it: a line
+    ;; indented under a list item must not join as a double space.
+    (while (re-search-forward "\\([ \t]*\\)\n[ \t]*" nil t)
+      (unless (or (eobp) (eolp)                      ; a blank line follows
+                  (eq (char-before (match-beginning 0)) ?\n) ; or precedes
+                  (string-suffix-p "  " (match-string 1)))    ; a hard break
+        (replace-match " " t t)))
+    (buffer-string)))
+
+(defun nitpick-export-paragraph (paragraph contents info)
+  "Transcode PARAGRAPH as `ox-md' does, over unfilled CONTENTS.
+INFO is as any transcoder's.  See `nitpick-export--unfill'."
+  (org-md-paragraph paragraph (nitpick-export--unfill contents) info))
+
 (defun nitpick-export-property-drawer (&rest _)
   "Transcode a property drawer to nothing.
 An entry's anchor is read from these properties, not posted as part of it."
@@ -71,11 +97,13 @@ An entry's anchor is read from these properties, not posted as part of it."
     (:nitpick-host "NITPICK_HOST" nil nil t)
     (:nitpick-repo "NITPICK_REPO" nil nil t)
     (:nitpick-pr "NITPICK_PR" nil nil t)
+    (:nitpick-url "NITPICK_URL" nil nil t)
     (:nitpick-base "NITPICK_BASE" nil nil t)
     (:nitpick-head "NITPICK_HEAD" nil nil t)
     (:nitpick-verdict "NITPICK_VERDICT" nil "COMMENT" t))
   :translate-alist
-  '((src-block . nitpick-export-src-block)
+  '((paragraph . nitpick-export-paragraph)
+    (src-block . nitpick-export-src-block)
     (property-drawer . nitpick-export-property-drawer))
   :menu-entry
   '(?n "Export as a pull request review"
@@ -146,6 +174,7 @@ anything else is part of the review's own summary body."
             (cons 'host (plist-get info :nitpick-host))
             (cons 'repo (plist-get info :nitpick-repo))
             (cons 'pr (plist-get info :nitpick-pr))
+            (cons 'url (plist-get info :nitpick-url))
             (cons 'base (plist-get info :nitpick-base))
             (cons 'head (plist-get info :nitpick-head))
             (cons 'verdict (upcase (or (plist-get info :nitpick-verdict) "COMMENT")))
@@ -170,6 +199,8 @@ anything else is part of the review's own summary body."
   "Insert a readable rendering of REVIEW into the current buffer."
   (insert (format "%s#%s on %s\n" (alist-get 'repo review)
                   (alist-get 'pr review) (alist-get 'host review)))
+  (when (alist-get 'url review)
+    (insert (format "%s\n" (alist-get 'url review))))
   (insert (format "verdict: %s   head: %s   base: %s\n"
                   (alist-get 'verdict review)
                   (or (alist-get 'head review) "?")

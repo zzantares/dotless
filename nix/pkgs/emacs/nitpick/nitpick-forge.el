@@ -23,6 +23,7 @@
 (require 'url)
 (require 'url-http)
 (require 'auth-source)
+(require 'format-spec)
 
 (declare-function nitpick--graphql "nitpick" (query variables))
 (declare-function nitpick--gh "nitpick" ())
@@ -63,6 +64,29 @@ which is also what happens when the forge is unreachable."
   :type '(alist :key-type (string :tag "Host")
                 :value-type (function :tag "Finder"))
   :group 'nitpick-forge)
+
+(defcustom nitpick-forge-pr-url-formats
+  '(("github.com"       . "https://%h/%r/pull/%n")
+    ("codeberg.org"     . "https://%h/%r/pulls/%n")
+    ("git.gutimore.net" . "https://%h/%r/pulls/%n")
+    ("gitlab.com"       . "https://%h/%r/-/merge_requests/%n"))
+  "Where a pull request is read in a browser, by host.
+Each entry is (HOST . FORMAT), with `%h' the host, `%r' the owner/name
+repository and `%n' the number.
+
+A host absent here gets no URL rather than a guessed one: every forge spells
+that path differently - GitHub `pull', Forgejo and Gitea `pulls', GitLab
+`-/merge_requests' - so a guess is a link that 404s."
+  :type '(alist :key-type (string :tag "Host")
+                :value-type (string :tag "URL format"))
+  :group 'nitpick-forge)
+
+(defun nitpick-forge-pr-url (host repo number)
+  "Return the browser URL of pull request NUMBER of REPO on HOST, or nil.
+Nil when `nitpick-forge-pr-url-formats' names no format for HOST."
+  (let ((format (alist-get host nitpick-forge-pr-url-formats nil nil #'equal)))
+    (when (and format repo number)
+      (format-spec format `((?h . ,host) (?r . ,repo) (?n . ,number))))))
 
 (defun nitpick-forge-find-pr (host repo branch)
   "Return the open pull request of REPO on HOST from BRANCH, or nil.

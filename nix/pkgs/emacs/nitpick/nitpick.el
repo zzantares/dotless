@@ -1484,6 +1484,8 @@ behaviour when there is no pending review."
 ;; `nitpick-tree' lives in its own feature, autoloaded: the pane needs treemacs
 ;; and most of a review does not.
 (declare-function nitpick-tree "nitpick-tree" (root revision))
+(declare-function nitpick-tree-range "nitpick-tree" (root range))
+(declare-function nitpick-pr "nitpick-pr" (spec))
 
 (defvar nitpick-prefix-map
   (let ((map (make-sparse-keymap)))
@@ -1494,6 +1496,8 @@ behaviour when there is no pending review."
     (define-key map "b" #'nitpick-diff-hl-set-base)
     (define-key map "H" #'nitpick-diff-hl-line-mode)
     (define-key map "t" #'nitpick-tree)
+    (define-key map "p" #'nitpick-pr)
+    (define-key map "r" #'nitpick-tree-range)
     (define-key map "d" #'nitpick-diff-buffer-file)
     map)
   "Keymap of PR review commands, meant to be bound to a prefix key.")

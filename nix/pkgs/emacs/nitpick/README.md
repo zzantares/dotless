@@ -58,10 +58,11 @@ to, so switching the default takes nothing away.
 
 ## Binding
 
-`nitpick-mode` is the default bindings, opt-in: it puts `nitpick-prefix-map` (`c`,
-`l`, `s`, `f`, `b`, `H`, `t`, `d`) on `nitpick-keymap-prefix`, which defaults to `C-c v`. So
-`C-c v c` comments, `C-c v s` submits. Enable `nitpick-forge-mode` as well to
-route Forge's approve / request-changes through the batch submitter.
+`nitpick-mode` is the default bindings, opt-in: it puts `nitpick-prefix-map`
+(`c`, `l`, `s`, `f`, `b`, `H`, `t`, `p`, `r`, `d`) on `nitpick-keymap-prefix`,
+which defaults to `C-c v`. So `C-c v c` comments, `C-c v l` opens it. Enable
+`nitpick-forge-mode` as well to route Forge's approve / request-changes through
+the batch submitter.
 
 ```elisp
 (require 'nitpick)
@@ -74,16 +75,12 @@ the old one is unbound for you. Set it to nil, or leave `nitpick-mode` off, and
 nothing is bound - then bind `nitpick-prefix-map` wherever you like:
 
 ```elisp
-(map! :leader :prefix "g" (:prefix ("V" . "review")
-       :desc "Comment on PR line(s)" :m "c" #'nitpick-comment
-       :desc "List pending review"   :m "l" #'nitpick-list
-       :desc "Submit review"         :m "s" #'nitpick-submit
-       :desc "Refresh to PR head"    :m "f" #'nitpick-refresh
-       :desc "Set the diff base"     :m "b" #'nitpick-diff-hl-set-base
-       :desc "Paint changed lines"   :m "H" #'nitpick-diff-hl-line-mode
-       :desc "Tree of changed files" :m "t" #'nitpick-tree
-       :desc "Diff file vs base"     :m "d" #'nitpick-diff-buffer-file))
+(map! :leader :prefix "g"
+      :desc "Review this pull request" :m "V" nitpick-prefix-map)
 ```
+
+That is what dotless' Doom config does, so the review keys are `SPC g V` there
+as well as `C-c v`: `SPC g V c` comments, `SPC g V l` opens the document.
 
 ## What a comment lands on
 
@@ -135,6 +132,7 @@ A comment is one entry:
 #+NITPICK_HOST: github.com
 #+NITPICK_REPO: dlvhdr/gh-dash
 #+NITPICK_PR: 447
+#+NITPICK_URL: https://github.com/dlvhdr/gh-dash/pull/447
 #+NITPICK_BASE: main
 #+NITPICK_HEAD: 9f2c1ab
 #+NITPICK_VERDICT: COMMENT
@@ -163,6 +161,13 @@ with a link.
 The keyword preamble is what a submit reads: `#+NITPICK_HOST:` picks the driver,
 and the rest names the pull request to post to. `#+NITPICK_VERDICT:` is the
 event the review is submitted with.
+
+`#+NITPICK_URL:` is the exception - nothing reads it. It is there to be pasted
+somewhere, because `owner/name#number` is not a link and every forge spells the
+path to one differently. `nitpick-forge-pr-url-formats` holds that spelling per
+host; a host absent from it gets no URL line rather than one that 404s. A
+document written before the keyword existed gains it the next time a comment is
+captured into it.
 
 Which pull request a capture belongs to is asked of
 `nitpick-org-pr-context-functions` first, so a pane that already opened one is
@@ -206,6 +211,11 @@ Org markup arrives as Markdown - `=draw()=` as `` `draw()` ``, `/always/` as
 - **Code blocks are fenced, with their language.** `ox-md` indents code, which
   every forge renders but which cannot name a language - and a GitHub
   suggestion has to be a ` ```suggestion ` block.
+- **Paragraphs are unfilled.** A forge renders a single newline inside a comment
+  as a line break, so prose filled at 80 columns arrives broken at every fill
+  column. The document keeps its fill; what is posted is one line per paragraph.
+  A blank line still separates paragraphs, and an explicit Org line break
+  (`\\`) still breaks.
 
 The quoted lines nitpick captured are *not* posted: the block carries
 `#+attr_nitpick: :quote t`, and the backend drops exactly that one. The forge

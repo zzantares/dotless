@@ -42,6 +42,7 @@
 (declare-function nitpick-drift-report "nitpick-drift" ())
 (declare-function nitpick-forge-find-pr "nitpick-forge" (host repo branch))
 (declare-function nitpick-forge-driver "nitpick-forge" (host))
+(declare-function nitpick-forge-pr-url "nitpick-forge" (host repo number))
 
 (defgroup nitpick-org nil
   "Pull request reviews kept as Org documents."
@@ -214,32 +215,52 @@ the pull request is believed over anything guessed from git."
 
 ;;;; The document
 
+(defun nitpick-org--url (ctx)
+  "Return the browser URL of the pull request CTX names, or nil.
+Written into the document because that is the one thing a review keeps asking
+for and the keywords do not answer: owner/name#number names the pull request,
+but only the forge knows where it is read."
+  (require 'nitpick-forge)
+  (nitpick-forge-pr-url (alist-get 'host ctx) (alist-get 'repo ctx)
+                        (alist-get 'number ctx)))
+
 (defun nitpick-org--preamble (ctx)
   "Return the keyword preamble for the review document of CTX."
-  (format (concat "#+TITLE: Review of %s#%s\n"
-                  "#+NITPICK_HOST: %s\n"
-                  "#+NITPICK_REPO: %s\n"
-                  "#+NITPICK_PR: %s\n"
-                  "#+NITPICK_BASE: %s\n"
-                  "#+NITPICK_HEAD: %s\n"
-                  ;; The checkout the comments were read in.  Recorded here
-                  ;; because the capture knows it and nothing downstream does:
-                  ;; it is what `nitpick-drift' compares against to notice the
-                  ;; author has pushed.
-                  "#+NITPICK_WORKTREE: %s\n"
-                  "#+NITPICK_VERDICT: COMMENT\n")
-          (alist-get 'repo ctx) (alist-get 'number ctx)
-          (alist-get 'host ctx) (alist-get 'repo ctx) (alist-get 'number ctx)
-          (alist-get 'base ctx) (alist-get 'head ctx)
-          (directory-file-name (alist-get 'root ctx))))
+  (let ((url (nitpick-org--url ctx)))
+    (concat
+     (format "#+TITLE: Review of %s#%s\n"
+             (alist-get 'repo ctx) (alist-get 'number ctx))
+     (format "#+NITPICK_HOST: %s\n" (alist-get 'host ctx))
+     (format "#+NITPICK_REPO: %s\n" (alist-get 'repo ctx))
+     (format "#+NITPICK_PR: %s\n" (alist-get 'number ctx))
+     ;; Absent on a host no format is known for, rather than guessed wrong.
+     (when url (format "#+NITPICK_URL: %s\n" url))
+     (format "#+NITPICK_BASE: %s\n" (alist-get 'base ctx))
+     (format "#+NITPICK_HEAD: %s\n" (alist-get 'head ctx))
+     ;; The checkout the comments were read in.  Recorded here because the
+     ;; capture knows it and nothing downstream does: it is what
+     ;; `nitpick-drift' compares against to notice the author has pushed.
+     (format "#+NITPICK_WORKTREE: %s\n"
+             (directory-file-name (alist-get 'root ctx)))
+     "#+NITPICK_VERDICT: COMMENT\n")))
 
 (defun nitpick-org--ensure-preamble (ctx)
-  "Insert the preamble for CTX into the current buffer unless it has one."
+  "Insert the preamble for CTX into the current buffer unless it has one.
+A document that predates the URL keyword gains that one line, so an older
+review still answers where its pull request is read."
   (save-excursion
     (goto-char (point-min))
-    (unless (re-search-forward "^#\\+NITPICK_PR:" nil t)
-      (goto-char (point-min))
-      (insert (nitpick-org--preamble ctx) "\n"))))
+    (if (not (re-search-forward "^#\\+NITPICK_PR:.*$" nil t))
+        (progn (goto-char (point-min))
+               (insert (nitpick-org--preamble ctx) "\n"))
+      (let ((after-pr (point))
+            (url (save-excursion
+                   (goto-char (point-min))
+                   (unless (re-search-forward "^#\\+NITPICK_URL:" nil t)
+                     (nitpick-org--url ctx)))))
+        (when url
+          (goto-char after-pr)
+          (insert (format "\n#+NITPICK_URL: %s" url)))))))
 
 ;;;; Quoting the lines under review
 

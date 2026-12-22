@@ -890,7 +890,10 @@ concurrent updates overwrite each other's results."
   (should (eq (lookup-key nitpick-prefix-map "f") #'nitpick-refresh))
   (should (eq (lookup-key nitpick-prefix-map "b") #'nitpick-diff-hl-set-base))
   (should (eq (lookup-key nitpick-prefix-map "H") #'nitpick-diff-hl-line-mode))
-  (should (eq (lookup-key nitpick-prefix-map "t") #'nitpick-tree)))
+  (should (eq (lookup-key nitpick-prefix-map "t") #'nitpick-tree))
+  (should (eq (lookup-key nitpick-prefix-map "p") #'nitpick-pr))
+  (should (eq (lookup-key nitpick-prefix-map "r") #'nitpick-tree-range))
+  (should (eq (lookup-key nitpick-prefix-map "d") #'nitpick-diff-buffer-file)))
 
 ;;;; Default bindings
 
@@ -3644,7 +3647,37 @@ has to keep working."
     (should (string-match-p "^#\\+NITPICK_BASE: master$" text))
     (should (string-match-p "^#\\+NITPICK_HEAD: deadbeef$" text))
     ;; The checkout the comments were read in, so drift can be noticed later
-    (should (string-match-p "^#\\+NITPICK_WORKTREE: /tmp/wt$" text))))
+    (should (string-match-p "^#\\+NITPICK_WORKTREE: /tmp/wt$" text))
+    ;; and the one line of the preamble that can be pasted into a browser
+    (should (string-match-p
+             "^#\\+NITPICK_URL: https://git\\.gutimore\\.net/gutimore/dotless/pulls/99$"
+             text))))
+
+(ert-deftest nitpick-test-org-preamble-omits-a-url-it-cannot-build ()
+  "A host no format is known for gets no URL line rather than a wrong one."
+  (let ((text (nitpick-org--preamble '((host . "git.example.invalid")
+                                       (repo . "o/r") (number . 1)
+                                       (base . "main") (head . "abc")
+                                       (root . "/tmp/wt")))))
+    (should (string-match-p "^#\\+NITPICK_PR: 1$" text))
+    (should-not (string-match-p "NITPICK_URL" text))))
+
+(ert-deftest nitpick-test-org-backfills-the-url-into-an-older-document ()
+  "A review drafted before the URL keyword existed still answers where it is."
+  (let ((ctx '((host . "github.com") (repo . "o/r") (number . 7)
+               (base . "main") (head . "abc1234") (root . "/tmp/wt"))))
+    (with-temp-buffer
+      (insert "#+TITLE: Review of o/r#7\n#+NITPICK_HOST: github.com\n"
+              "#+NITPICK_REPO: o/r\n#+NITPICK_PR: 7\n#+NITPICK_BASE: main\n")
+      (nitpick-org--ensure-preamble ctx)
+      (nitpick-org--ensure-preamble ctx)
+      (goto-char (point-min))
+      (should (= 1 (count-matches "^#\\+NITPICK_URL:" (point-min) (point-max))))
+      (should (string-match-p
+               "^#\\+NITPICK_PR: 7\n#\\+NITPICK_URL: https://github\\.com/o/r/pull/7$"
+               (buffer-string)))
+      ;; nothing else is rewritten
+      (should (= 1 (count-matches "^#\\+NITPICK_PR:" (point-min) (point-max)))))))
 
 (ert-deftest nitpick-test-org-seeds-a-preamble-only-once ()
   "Re-capturing into a document must not stack a second preamble on it."
@@ -3895,6 +3928,7 @@ behind."
           "#+NITPICK_HOST: git.gutimore.net\n"
           "#+NITPICK_REPO: gutimore/dotless\n"
           "#+NITPICK_PR: 99\n"
+          "#+NITPICK_URL: https://git.gutimore.net/gutimore/dotless/pulls/99\n"
           "#+NITPICK_BASE: master\n"
           "#+NITPICK_HEAD: 9f2c1ab\n"
           "#+NITPICK_VERDICT: REQUEST_CHANGES\n\n"
@@ -3937,6 +3971,8 @@ would; a captured one always carries the checkout it was read in."
       (should (equal (alist-get 'host review) "git.gutimore.net"))
       (should (equal (alist-get 'repo review) "gutimore/dotless"))
       (should (equal (alist-get 'pr review) "99"))
+      (should (equal (alist-get 'url review)
+                     "https://git.gutimore.net/gutimore/dotless/pulls/99"))
       (should (equal (alist-get 'base review) "master"))
       (should (equal (alist-get 'head review) "9f2c1ab"))
       (should (equal (alist-get 'verdict review) "REQUEST_CHANGES")))))
@@ -3970,6 +4006,31 @@ would; a captured one always carries the checkout it was read in."
       (should (string-match-p "```go\nif err := draw(row); err != nil {\n```" body))
       ;; and nothing of the drawer leaks into what gets posted
       (should-not (string-match-p "NITPICK_" body)))))
+
+(ert-deftest nitpick-test-export-unfills-the-prose-it-posts ()
+  "A forge reads a newline inside a comment as a line break, so prose filled
+at 80 columns arrives broken at every fill column.  The document keeps its
+fill; what is posted does not."
+  (with-temp-buffer
+    (insert "#+NITPICK_HOST: github.com\n#+NITPICK_REPO: o/r\n#+NITPICK_PR: 7\n\n"
+            "* Summary\n\n"
+            "The first sentence runs on\nover three source lines\nand is one paragraph.\n\n"
+            "A second paragraph, also\nfilled.\n\n"
+            "- a bullet that wraps\n  onto a second line\n\n"
+            "#+begin_src go\nfoo()\nbar()\n#+end_src\n\n"
+            "A line ending in a break\\\\\nkeeps it.\n")
+    (org-mode)
+    (let ((summary (alist-get 'summary (nitpick-export-review))))
+      (should (string-match-p
+               "^The first sentence runs on over three source lines and is one paragraph\\.$"
+               summary))
+      ;; a blank line is still a paragraph, not one run-on comment
+      (should (string-match-p "paragraph\\.\n\nA second paragraph, also filled\\." summary))
+      (should (string-match-p "^- +a bullet that wraps onto a second line$" summary))
+      ;; a fenced block is not prose and keeps every line it had
+      (should (string-match-p "```go\nfoo()\nbar()\n```" summary))
+      ;; and an explicit Org line break is a break the reviewer asked for
+      (should (string-match-p "A line ending in a break  \nkeeps it\\." summary)))))
 
 (ert-deftest nitpick-test-export-refuses-a-document-naming-no-forge ()
   "Posting half a review to a guessed forge is worse than refusing to post."
@@ -4810,6 +4871,28 @@ called with the argument list when given."
       ((call-process (lambda (&rest _) 1)))
     (should-not (nitpick-forge--cli-json "glab" "mr" "list"))))
 
+
+;;;; Where the pull request is read in a browser
+
+(ert-deftest nitpick-test-forge-pr-url-per-forge ()
+  "Every forge spells that path differently, so each is spelled out."
+  (should (equal (nitpick-forge-pr-url "github.com" "o/r" 7)
+                 "https://github.com/o/r/pull/7"))
+  (should (equal (nitpick-forge-pr-url "git.gutimore.net" "gutimore/dotless" 99)
+                 "https://git.gutimore.net/gutimore/dotless/pulls/99"))
+  (should (equal (nitpick-forge-pr-url "codeberg.org" "o/r" 12)
+                 "https://codeberg.org/o/r/pulls/12"))
+  (should (equal (nitpick-forge-pr-url "gitlab.com" "g/sub/p" 5)
+                 "https://gitlab.com/g/sub/p/-/merge_requests/5"))
+  ;; the number arrives as a string from a document and as an integer from git
+  (should (equal (nitpick-forge-pr-url "github.com" "o/r" "7")
+                 "https://github.com/o/r/pull/7")))
+
+(ert-deftest nitpick-test-forge-pr-url-guesses-nothing ()
+  "A guessed path is a link that 404s, so an unknown host gets none."
+  (should-not (nitpick-forge-pr-url "git.example.invalid" "o/r" 7))
+  (should-not (nitpick-forge-pr-url "github.com" "o/r" nil))
+  (should-not (nitpick-forge-pr-url "github.com" nil 7)))
 
 (provide 'nitpick-test)
 ;;; nitpick-test.el ends here

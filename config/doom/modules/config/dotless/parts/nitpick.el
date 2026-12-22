@@ -20,6 +20,15 @@
   (after! magit (+dotless-nitpick-bind-visit-keys))
   (after! evil-collection-magit (+dotless-nitpick-bind-visit-keys))
 
+  ;; The review commands, under `SPC g V' and on `C-c v' - `nitpick-mode' is
+  ;; what binds the latter, and binds nothing while it is off. `V' because
+  ;; Doom's `SPC g' already spends `t' on the time machine and `T' is
+  ;; `diffwalk'. `SPC g V l' is the one that opens this pull request's review
+  ;; document, which is otherwise a file to go and find by hand.
+  (nitpick-mode 1)
+  (map! :leader :prefix "g"
+        :desc "Review this pull request" :m "V" nitpick-prefix-map)
+
   ;; Where a draft goes by default: an Org document, offline, any forge.
   ;; `parts/org.el' is what puts it in the capture menu, and requires
   ;; `ox-nitpick' for the `C-c C-e n' that posts one.
