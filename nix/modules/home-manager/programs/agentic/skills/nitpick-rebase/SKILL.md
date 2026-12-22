@@ -95,17 +95,39 @@ git -C "$NITPICK_WORKTREE" rev-parse HEAD
 - **Different** - the author pushed and nobody re-anchored. Run it, then settle
   what it leaves behind.
 
-Prefer the user's own Emacs, which is almost certainly holding the document
-open. Writing the file behind an open buffer leaves that buffer stale, and
-their next save would undo your work:
+Prefer the user's own Emacs when one is running. Writing the file behind a
+buffer they have open leaves that buffer stale, and their next save would undo
+your work:
 
 ```sh
-emacsclient -e '(with-current-buffer (find-file-noselect "DOC") (nitpick-rebase))'
+emacsclient -e '(let* ((f "DOC")
+                       (open (find-buffer-visiting f))
+                       (buf (or open (find-file-noselect f))))
+                  (if (buffer-modified-p buf)
+                      "unsaved changes: ask before touching it"
+                    (unwind-protect (with-current-buffer buf (nitpick-rebase))
+                      (unless open (kill-buffer buf)))))'
 ```
 
 It answers with the count, as a string: `"Re-anchored on a6a36b6: 0 moved, 1
-stale"`. With no server running, do it headlessly instead - the package is on
-the load path of the user's Emacs either way:
+stale"`. Why it is written that way:
+
+- **The document does not have to be open.** `find-file-noselect` opens it
+  without showing it - no window, no frame and no workspace changes, whatever
+  the user is looking at.
+- **A buffer you opened, you close.** Opening one and leaving it adds a stray
+  file to whichever workspace happened to be current.
+- **Unsaved changes stop it.** `nitpick-rebase` saves the buffer, so running it
+  over a half-written comment commits that comment to disk and then edits the
+  file underneath it. A capture in progress is the usual reason. Report it and
+  ask; do not save for them.
+- **Emacs is busy while it runs, and that is all.** Elisp is single-threaded, so
+  their editor is unresponsive for as long as the arithmetic takes - which is
+  one `git diff` per comment: a tenth of a second for ten of them. It is not
+  something to warn them about or to ask them to stop typing for.
+
+With no server answering, do it headlessly instead - the package is on the load
+path of the user's Emacs either way:
 
 ```sh
 emacs --batch --eval '(progn (require (quote nitpick-drift))
@@ -120,7 +142,8 @@ Then:
   left stale. The user expected to have done this themselves, so do not let it
   happen silently.
 - **If you ran it headlessly and the user has the document open**, tell them to
-  revert the buffer before touching it.
+  revert the buffer before touching it. A batch Emacs is a separate process and
+  knows nothing of their buffer.
 
 What you must not do is move the checkout. `nitpick-rebase` anchors comments
 onto wherever that worktree already is, which is why a stale worktree is not
