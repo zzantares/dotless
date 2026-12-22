@@ -241,8 +241,7 @@ but only the forge knows where it is read."
      ;; capture knows it and nothing downstream does: it is what
      ;; `nitpick-drift' compares against to notice the author has pushed.
      (format "#+NITPICK_WORKTREE: %s\n"
-             (directory-file-name (alist-get 'root ctx)))
-     "#+NITPICK_VERDICT: COMMENT\n")))
+             (directory-file-name (alist-get 'root ctx))))))
 
 (defun nitpick-org--ensure-preamble (ctx)
   "Insert the preamble for CTX into the current buffer unless it has one.

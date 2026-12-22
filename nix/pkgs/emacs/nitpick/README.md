@@ -32,8 +32,7 @@ to, so switching the default takes nothing away.
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
-| `nitpick-export-submit` | Publish the review document with the verdict it names (`C-c C-e n s`) |
-| `nitpick-export-submit-comment` | Publish it as a plain comment (`C-c C-e n c`) |
+| `nitpick-export-submit` | Publish the review document as a comment (`C-c C-e n s`) |
 | `nitpick-export-submit-approve` | Publish it as an approval, comments and all (`C-c C-e n a`) |
 | `nitpick-export-submit-request-changes` | Publish it requesting changes (`C-c C-e n r`) |
 | `nitpick-drift-check` | Report how much of the review no longer matches that head |
@@ -138,7 +137,6 @@ A comment is one entry:
 #+NITPICK_URL: https://github.com/dlvhdr/gh-dash/pull/447
 #+NITPICK_BASE: main
 #+NITPICK_HEAD: 9f2c1ab
-#+NITPICK_VERDICT: COMMENT
 
 * ui/table.go:120-124
 :PROPERTIES:
@@ -162,10 +160,9 @@ is then the only way to work out where the comment moved to. Do not replace it
 with a link.
 
 The keyword preamble is what a submit reads: `#+NITPICK_HOST:` picks the driver,
-and the rest names the pull request to post to. `#+NITPICK_VERDICT:` is the
-event a plain submit uses, and what the document is rewritten to say once it
-has been posted - the dispatcher's own verdict keys do not ask it to be edited
-first.
+and the rest names the pull request to post to. There is no verdict keyword -
+the verdict belongs to the act of publishing, not to the draft, so it is the
+submit key.
 
 `#+NITPICK_URL:` is the exception - nothing reads it. It is there to be pasted
 somewhere, because `owner/name#number` is not a link and every forge spells the
@@ -205,20 +202,20 @@ previews exactly what would be sent; the rest send it, one key per verdict:
 
 | Key | Verdict |
 | --- | --- |
-| `s` | the one `#+NITPICK_VERDICT:` names - COMMENT unless the document says otherwise |
-| `c` | COMMENT |
+| `s` | COMMENT - what a review is unless it says otherwise |
 | `a` | APPROVE |
 | `r` | REQUEST_CHANGES |
 
-A verdict key overrides the keyword and then writes it back, so the document
-records what was posted rather than what it was drafted as. That is what makes
-a non-blocking review one key: the comments ride along with the approval,
-because a forge takes the verdict and the whole batch of threads in one
-request.
+The document carries no verdict of its own: one keyword to edit before pressing
+the one submit key was a step that only existed to be forgotten. So a review
+whose comments block nothing is `a`, and the comments ride along with the
+approval - a forge takes the verdict and the whole batch of threads in one
+request. `#+NITPICK_SUBMITTED:` records which key sent it, and is what refuses
+a second posting.
 
 What the preview shows is the document read back: the pull request the keywords
-name, the verdict `s` would use, the summary body, and one block per comment
-with its anchor and its Markdown.
+name, the summary body, and one block per comment with its anchor and its
+Markdown.
 
 The prose of each comment is transcoded by a backend derived from `ox-md`, so
 Org markup arrives as Markdown - `=draw()=` as `` `draw()` ``, `/always/` as
@@ -246,8 +243,7 @@ fire in another process - so the action is handed `ASYNC` as its first argument
 and refuses it.
 
 Anything the document does not name, it is refused for rather than guessed at: a
-missing `#+NITPICK_HOST:`, `#+NITPICK_REPO:` or `#+NITPICK_PR:`, or a
-`#+NITPICK_VERDICT:` that is not COMMENT, APPROVE or REQUEST_CHANGES.
+missing `#+NITPICK_HOST:`, `#+NITPICK_REPO:` or `#+NITPICK_PR:`.
 
 ### Which forge gets it
 
@@ -285,9 +281,9 @@ rejected review is never reported as a published one.
 
 ### Posting twice
 
-Submitting writes `#+NITPICK_SUBMITTED:` into the preamble, with the time and
-the URL, and a document carrying it is refused. Reading a finished review back
-cannot republish it. Delete that line to post again on purpose.
+Submitting writes `#+NITPICK_SUBMITTED:` into the preamble, with the time, the
+verdict it went out with and the URL, and a document carrying it is refused.
+Reading a finished review back cannot republish it. Delete that line to post again on purpose.
 
 Submitting always asks first. A published review is not something a forge lets
 you take back.

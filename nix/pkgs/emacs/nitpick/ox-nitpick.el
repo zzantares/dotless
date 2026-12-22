@@ -99,20 +99,18 @@ An entry's anchor is read from these properties, not posted as part of it."
     (:nitpick-pr "NITPICK_PR" nil nil t)
     (:nitpick-url "NITPICK_URL" nil nil t)
     (:nitpick-base "NITPICK_BASE" nil nil t)
-    (:nitpick-head "NITPICK_HEAD" nil nil t)
-    (:nitpick-verdict "NITPICK_VERDICT" nil "COMMENT" t))
+    (:nitpick-head "NITPICK_HEAD" nil nil t))
   :translate-alist
   '((paragraph . nitpick-export-paragraph)
     (src-block . nitpick-export-src-block)
     (property-drawer . nitpick-export-property-drawer))
   :menu-entry
-  ;; One key per verdict, so the verdict is chosen where the review is sent
-  ;; rather than by editing a keyword first. `s' is the document's own, which
-  ;; is what a review drafted with a verdict in mind is submitted with.
+  ;; One key per verdict: the verdict is chosen where the review is sent, and
+  ;; the document never carries one. `s' is a plain comment, which is what a
+  ;; review is unless it says otherwise.
   '(?n "Export as a pull request review"
        ((?p "Preview what would be posted" nitpick-export-preview)
-        (?s "Submit with the verdict it names" nitpick-export-submit)
-        (?c "Submit as a comment" nitpick-export-submit-comment)
+        (?s "Submit as a comment" nitpick-export-submit)
         (?a "Submit and approve" nitpick-export-submit-approve)
         (?r "Submit and request changes" nitpick-export-submit-request-changes))))
 
@@ -149,9 +147,13 @@ Keys: `path', `line', `start-line', `side', `commit', `drift', `body'."
 
 (defun nitpick-export-review (&optional buffer)
   "Return the review BUFFER holds, ready to be posted.
-Keys: `host', `repo', `pr', `base', `head', `verdict', `summary' and
+Keys: `host', `repo', `pr', `url', `base', `head', `verdict', `summary' and
 `comments'.  An entry with a `NITPICK_PATH' is a comment on those lines;
-anything else is part of the review's own summary body."
+anything else is part of the review's own summary body.
+
+`verdict' is COMMENT here, which is what a review is unless it says otherwise:
+a document carries no verdict, and the one it is published with is the submit
+key's - see `nitpick-export--publish'."
   (with-current-buffer (or buffer (current-buffer))
     (unless (derived-mode-p 'org-mode)
       (user-error "Not an Org review document"))
@@ -183,7 +185,7 @@ anything else is part of the review's own summary body."
             (cons 'url (plist-get info :nitpick-url))
             (cons 'base (plist-get info :nitpick-base))
             (cons 'head (plist-get info :nitpick-head))
-            (cons 'verdict (upcase (or (plist-get info :nitpick-verdict) "COMMENT")))
+            (cons 'verdict "COMMENT")
             (cons 'summary (string-join (nreverse summary) "\n\n"))
             (cons 'comments (nreverse comments))))))
 
@@ -196,7 +198,7 @@ anything else is part of the review's own summary body."
                   key (upcase (symbol-name key)))))
   (unless (member (alist-get 'verdict review)
                   '("COMMENT" "APPROVE" "REQUEST_CHANGES"))
-    (user-error "#+NITPICK_VERDICT: must be COMMENT, APPROVE or REQUEST_CHANGES"))
+    (user-error "Not a review verdict: %s" (alist-get 'verdict review)))
   review)
 
 ;;;; Preview
@@ -207,8 +209,7 @@ anything else is part of the review's own summary body."
                   (alist-get 'pr review) (alist-get 'host review)))
   (when (alist-get 'url review)
     (insert (format "%s\n" (alist-get 'url review))))
-  (insert (format "verdict: %s   head: %s   base: %s\n"
-                  (alist-get 'verdict review)
+  (insert (format "head: %s   base: %s\n"
                   (or (alist-get 'head review) "?")
                   (or (alist-get 'base review) "?")))
   (let ((comments (alist-get 'comments review))
@@ -283,13 +284,14 @@ keyword at all."
 
 (defun nitpick-export--record-submitted (review url)
   "Record in the document that REVIEW has been posted, as URL.
-The verdict is written back as well: a review submitted from the menu was
-submitted with the verdict that key names, and the document has to say what
-was posted rather than what it was drafted as."
-  (nitpick-export--set-keyword "VERDICT" (alist-get 'verdict review))
+One line, carrying the verdict it went out with: the document itself names no
+verdict, so this is the only place that says which key sent it."
   (nitpick-export--set-keyword
-   "SUBMITTED" (concat (format-time-string "[%Y-%m-%d %a %H:%M]")
-                       (if url (concat " " url) "")))
+   "SUBMITTED" (string-join
+                (delq nil (list (format-time-string "[%Y-%m-%d %a %H:%M]")
+                                (alist-get 'verdict review)
+                                url))
+                " "))
   (save-buffer))
 
 (defun nitpick-export--confirm (review)
@@ -303,8 +305,9 @@ was posted rather than what it was drafted as."
 
 (defun nitpick-export--publish (verdict async)
   "Publish this review document to the forge it names, with VERDICT.
-VERDICT nil posts the one the document names, which is what the dispatcher's
-plain submit does; the other keys name a verdict and override it.
+VERDICT is the submit key's - COMMENT, APPROVE or REQUEST_CHANGES.  A document
+carries none: a verdict belongs to the act of publishing, not to the draft,
+and a keyword to edit first was one more thing to get wrong.
 
 Asks first: a published review is not something the forge lets you take back.
 ASYNC is refused - posting belongs to this process, not to a subordinate one
@@ -326,7 +329,7 @@ Delete that line to post it again on purpose."
   ;; the forge, and it cannot be skipped or raced.
   (nitpick-drift-check nil 'no-prompt)
   (let ((review (nitpick-export-review)))
-    (when verdict (setf (alist-get 'verdict review) verdict))
+    (setf (alist-get 'verdict review) verdict)
     (setq review (nitpick-export--check review))
     (nitpick-export--confirm review)
     (let ((url (nitpick-forge-submit review)))
@@ -338,21 +341,15 @@ Delete that line to post it again on purpose."
 
 ;;;###autoload
 (defun nitpick-export-submit (&optional async _subtreep _visible-only _body-only)
-  "Publish this review document with the verdict it names.
-ASYNC is refused.  See `nitpick-export--publish'."
-  (interactive)
-  (nitpick-export--publish nil async))
-
-;;;###autoload
-(defun nitpick-export-submit-comment (&optional async _subtreep _visible-only _body-only)
-  "Publish this review document as a plain comment, whatever it names.
-ASYNC is refused.  See `nitpick-export--publish'."
+  "Publish this review document as a plain comment.
+Which is what a review is unless it says otherwise, so it is the key that
+needs no thinking about.  ASYNC is refused.  See `nitpick-export--publish'."
   (interactive)
   (nitpick-export--publish "COMMENT" async))
 
 ;;;###autoload
 (defun nitpick-export-submit-approve (&optional async _subtreep _visible-only _body-only)
-  "Publish this review document as an approval, whatever it names.
+  "Publish this review document as an approval.
 The comments go with it: a forge takes the verdict and the whole batch of
 threads in one request, so approving is not a separate act from commenting.
 ASYNC is refused.  See `nitpick-export--publish'."
@@ -361,7 +358,7 @@ ASYNC is refused.  See `nitpick-export--publish'."
 
 ;;;###autoload
 (defun nitpick-export-submit-request-changes (&optional async _subtreep _visible-only _body-only)
-  "Publish this review document requesting changes, whatever it names.
+  "Publish this review document requesting changes.
 ASYNC is refused.  See `nitpick-export--publish'."
   (interactive)
   (nitpick-export--publish "REQUEST_CHANGES" async))

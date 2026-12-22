@@ -3931,6 +3931,7 @@ behind."
           "#+NITPICK_URL: https://git.gutimore.net/gutimore/dotless/pulls/99\n"
           "#+NITPICK_BASE: master\n"
           "#+NITPICK_HEAD: 9f2c1ab\n"
+          ;; a leftover from when the verdict was a keyword: ignored now
           "#+NITPICK_VERDICT: REQUEST_CHANGES\n\n"
           "* Summary\n\nTwo things to fix.\n\n"
           "* ui/table.go:120-124\n"
@@ -3975,7 +3976,9 @@ would; a captured one always carries the checkout it was read in."
                      "https://git.gutimore.net/gutimore/dotless/pulls/99"))
       (should (equal (alist-get 'base review) "master"))
       (should (equal (alist-get 'head review) "9f2c1ab"))
-      (should (equal (alist-get 'verdict review) "REQUEST_CHANGES")))))
+      ;; the document names no verdict any more: a plain comment unless the
+      ;; submit key says otherwise, whatever a leftover keyword says
+      (should (equal (alist-get 'verdict review) "COMMENT")))))
 
 (ert-deftest nitpick-test-export-separates-the-summary-from-the-comments ()
   "An entry with no anchor is the review's own body, not a comment on a line."
@@ -4044,13 +4047,14 @@ fill; what is posted does not."
                     :type 'user-error))))
 
 (ert-deftest nitpick-test-export-refuses-a-verdict-no-forge-knows ()
-  (with-temp-buffer
-    (insert (string-replace "REQUEST_CHANGES" "LGTM" nitpick-test--review-doc))
-    (org-mode)
-    (should-error (nitpick-export--check (nitpick-export-review)) :type 'user-error)))
+  "Only a caller of its own can get this wrong now, and it still is refused."
+  (nitpick-test--in-review
+    (let ((review (nitpick-export-review)))
+      (setf (alist-get 'verdict review) "LGTM")
+      (should-error (nitpick-export--check review) :type 'user-error))))
 
-(ert-deftest nitpick-test-export-defaults-the-verdict-to-a-comment ()
-  "A document with no verdict line is a plain review, not a broken one."
+(ert-deftest nitpick-test-export-reads-a-review-as-a-comment ()
+  "A review is a comment unless the submit key says otherwise."
   (with-temp-buffer
     (insert (string-replace "#+NITPICK_VERDICT: REQUEST_CHANGES\n" ""
                             nitpick-test--review-doc))
@@ -4222,14 +4226,12 @@ The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
                       (org-export-get-backend 'nitpick)))))
     (should (eq (nth 2 (assq ?p keys)) 'nitpick-export-preview))
     (should (eq (nth 2 (assq ?s keys)) 'nitpick-export-submit))
-    (should (eq (nth 2 (assq ?c keys)) 'nitpick-export-submit-comment))
     (should (eq (nth 2 (assq ?a keys)) 'nitpick-export-submit-approve))
     (should (eq (nth 2 (assq ?r keys)) 'nitpick-export-submit-request-changes))))
 
 (ert-deftest nitpick-test-export-submit-keys-send-nothing-asynchronously ()
   (nitpick-test--in-review
-    (dolist (command '(nitpick-export-submit-comment
-                       nitpick-export-submit-approve
+    (dolist (command '(nitpick-export-submit-approve
                        nitpick-export-submit-request-changes))
       (should-error (funcall command t) :type 'user-error))))
 
@@ -4257,15 +4259,15 @@ The document says REQUEST_CHANGES; the key says otherwise and wins."
     ;; and the comments went with it: one request carries verdict and threads
     (should (= 1 (length (alist-get 'threads (nitpick-test--mutation)))))))
 
-(ert-deftest nitpick-test-export-submit-posts-the-verdict-the-document-names ()
-  "Plain submit stays what it was: a drafted verdict is still honoured."
+(ert-deftest nitpick-test-export-submit-posts-a-comment ()
+  "Plain submit is a comment, even over a document left with a verdict line."
   (nitpick-test--publishing
     (nitpick-export-submit)
-    (should (equal (alist-get 'event (nitpick-test--mutation))
-                   "REQUEST_CHANGES"))))
+    (should (equal (alist-get 'event (nitpick-test--mutation)) "COMMENT"))))
 
-(ert-deftest nitpick-test-export-writes-back-the-verdict-it-posted ()
-  "The document has to say what was posted, not what it was drafted as."
+(ert-deftest nitpick-test-export-records-the-verdict-it-posted ()
+  "The document names no verdict, so the record line is what says which key sent
+it."
   (nitpick-test--capturing
     (nitpick-test--capture-into src "the prose")
     (find-file doc)
@@ -4277,10 +4279,11 @@ The document says REQUEST_CHANGES; the key says otherwise and wins."
           (nitpick-export-submit-approve))))
     (with-temp-buffer
       (insert-file-contents doc)
-      (should (string-match-p "^#\\+NITPICK_VERDICT: APPROVE$" (buffer-string)))
-      ;; one line, not a second one under the first
-      (goto-char (point-min))
-      (should (= 1 (count-matches "^#\\+NITPICK_VERDICT:" (point-min) (point-max)))))))
+      (should (string-match-p
+               "^#\\+NITPICK_SUBMITTED: \\[.*\\] APPROVE https://example/r/1$"
+               (buffer-string)))
+      ;; and no verdict keyword is grown back into the preamble
+      (should-not (string-match-p "NITPICK_VERDICT" (buffer-string))))))
 
 (ert-deftest nitpick-test-export-submit-records-what-it-posted ()
   "The record is what makes the refusal above possible, so it must be written."
@@ -4296,8 +4299,9 @@ The document says REQUEST_CHANGES; the key says otherwise and wins."
           (should (equal (nitpick-export-submit) "https://example/r/1")))))
     (with-temp-buffer
       (insert-file-contents doc)
-      (should (string-match-p "^#\\+NITPICK_SUBMITTED: \\[.*\\] https://example/r/1$"
-                              (buffer-string)))
+      (should (string-match-p
+               "^#\\+NITPICK_SUBMITTED: \\[.*\\] COMMENT https://example/r/1$"
+               (buffer-string)))
       ;; in the preamble, where the other keywords are - not after the
       ;; first entry, where Org would stop reading it as one
       (goto-char (point-min))
