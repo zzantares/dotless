@@ -1,6 +1,6 @@
 ---
 name: nitpick-rebase
-description: Settle the comments a nitpick review document could not re-anchor by arithmetic after the author pushed - decide whether each stale comment was addressed, still stands somewhere, or needs re-pinning to new lines. Takes a review document path, a pull request URL, a bare pull request number, or nothing at all. Use when the user says "nitpick-rebase", "/nitpick-rebase", "the review drifted", "re-anchor my review", "rebase the review", or when `nitpick-rebase` in Emacs reports comments it marked stale. Also use when a review document under ~/Documents/org/nitpick has entries carrying NITPICK_DRIFT.
+description: Settle the comments a nitpick review document could not re-anchor by arithmetic after the author pushed - running that arithmetic first, in the user's Emacs, when it has not been run yet - decide whether each stale comment was addressed, still stands somewhere, or needs re-pinning to new lines. Takes a review document path, a pull request URL, a bare pull request number, or nothing at all. Use when the user says "nitpick-rebase", "/nitpick-rebase", "the review drifted", "re-anchor my review", "rebase the review", or when `nitpick-rebase` in Emacs reports comments it marked stale. Also use when a review document under ~/Documents/org/nitpick has entries carrying NITPICK_DRIFT.
 ---
 
 Decide what happened to review comments whose lines the author rewrote.
@@ -75,10 +75,59 @@ Rules for the ambiguous cases:
   document records its own worktree, and that is the one you read code from. You
   only used the remote to learn the repository name.
 
-A document with no `NITPICK_DRIFT` entries has nothing for you. Say so, and say
-why: either the review never drifted, or `nitpick-rebase` has not been run in
-Emacs yet - the arithmetic half is its job, and it is what marks the leftovers
-stale.
+A document with no `NITPICK_DRIFT` entries either never drifted or has not had
+the arithmetic run on it yet. The next section is how to tell which.
+
+## Run the arithmetic if nobody did
+
+The usual flow is `nitpick-rebase` in Emacs first, you second. When the user
+skipped that, run it for them rather than sending them back - it is idempotent
+and refuses when there is nothing to do.
+
+Compare what the document is anchored on against the checkout it names:
+
+```sh
+git -C "$NITPICK_WORKTREE" rev-parse HEAD
+```
+
+- **Same as `#+NITPICK_HEAD:`** - the arithmetic has nothing to do. Settle the
+  stale entries, if there are any, and leave the head alone.
+- **Different** - the author pushed and nobody re-anchored. Run it, then settle
+  what it leaves behind.
+
+Prefer the user's own Emacs, which is almost certainly holding the document
+open. Writing the file behind an open buffer leaves that buffer stale, and
+their next save would undo your work:
+
+```sh
+emacsclient -e '(with-current-buffer (find-file-noselect "DOC") (nitpick-rebase))'
+```
+
+It answers with the count, as a string: `"Re-anchored on a6a36b6: 0 moved, 1
+stale"`. With no server running, do it headlessly instead - the package is on
+the load path of the user's Emacs either way:
+
+```sh
+emacs --batch --eval '(progn (require (quote nitpick-drift))
+                             (find-file "DOC") (nitpick-rebase))'
+```
+
+Then:
+
+- **"Already anchored on X"** is not a failure. It means the heads matched after
+  all; in batch it still exits non-zero and prints a backtrace. Ignore both.
+- **Say that you ran it**, and what it reported - how many moved, how many it
+  left stale. The user expected to have done this themselves, so do not let it
+  happen silently.
+- **If you ran it headlessly and the user has the document open**, tell them to
+  revert the buffer before touching it.
+
+What you must not do is move the checkout. `nitpick-rebase` anchors comments
+onto wherever that worktree already is, which is why a stale worktree is not
+something to work around: if the heads match and nothing is marked stale, but
+the user says the author pushed, the fetch is what is missing, not the
+re-anchoring. Say so and stop. Fetching and resetting is `nitpick-refresh`
+(`SPC g V f`), and it is the user's to run, not yours.
 
 ## What the document holds
 

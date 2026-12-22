@@ -318,7 +318,9 @@ The paired **`nitpick-rebase` agent skill** settles that residue - it ships
 through `agentic/knowledge.nix`, so every harness here has it. Call it with the
 document's path, the pull request's URL, its bare number, or nothing at all: a
 number is read against the remote of the checkout you called it from, and with
-nothing to go on it looks for the reviews that have stale comments. It reads each
+nothing to go on it looks for the reviews that have stale comments. If the
+arithmetic half has not been run, it runs `nitpick-rebase` first - through
+`emacsclient`, so the edit lands in the Emacs holding the document. It reads each
 stale comment against the new diff and either re-pins it to lines it has read,
 marks it `addressed`, or leaves it stale saying why. The `src` block is what it
 searches by when the author force-pushed and the old commit is unreachable.
