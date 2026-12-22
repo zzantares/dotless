@@ -56,40 +56,7 @@
   (map! :leader :prefix "g" (:prefix "W" :desc "Move worktree" :m "m" #'magit-worktree-move))
   (map! :leader :prefix "g" (:prefix "c" :desc "Checkout branch" :m "o" #'magit-branch-checkout))
   (map! :leader :prefix "g" (:prefix "l" :desc "Git log at branch" :m "l" #'magit-log-current))
-  (map! :leader :prefix "g" (:prefix "c" :desc "Amend commit" :m "a" #'magit-commit-amend))
-  ;; PR review commands live under the "V" (reView) prefix: "R" is already
-  ;; Doom's `vc-revert' and "r" is `+vc-gutter/save-and-revert-hunk', so neither
-  ;; can be a prefix. The cons label makes which-key show "review".
-  ;;
-  ;; One `map!' for the whole group, and it has to stay that way: a cons-label
-  ;; prefix builds a fresh keymap on every call, so a second `map!' naming
-  ;; ("V" . "review") discards what the first bound. A plain string prefix
-  ;; merges; this one cannot.
-  (map! :leader :prefix "g"
-        (:prefix ("V" . "review")
-         :desc "Tree of changed files"     :m "t" #'nitpick-tree
-         ;; The two keys for the PR the point is on - a row of the review
-         ;; queue, or of a status buffer's PR sections. `SPC g w' asks which
-         ;; pull-request; these two never do.
-         :desc "PR at point to a worktree" :m "w" #'zz-forge-review-this-pullreq
-         :desc "PR at point, no checkout"  :m "P" #'zz-forge-nitpick-this-pullreq
-         ;; Reads a PR with no checkout; the first `o' in the pane makes one.
-         :desc "Review a PR by URL"        :m "p" #'nitpick-pr
-         ;; Two revisions, neither of them checked out - a colleague's branch
-         ;; against its base while your own worktree stays where it is.
-         :desc "Tree of a revision range"  :m "r" #'nitpick-tree-range
-         ;; The pane's `d' for the file being visited. diff-hl's
-         ;; `diff-hl-diff-reference-goto-hunk' compares the same two things but
-         ;; renders a vc-diff buffer, not a magit one.
-         :desc "Diff file vs base"         :m "d" #'nitpick-diff-buffer-file
-         :desc "Comment on PR line(s)"     :m "c" #'nitpick-comment
-         ;; Both follow `nitpick-draft-destination': the Org review document,
-         ;; or a GitHub pending review's drafts read off the forge.
-         :desc "Review drafts so far"      :m "l" #'nitpick-list
-         :desc "Submit review (comment)"   :m "s" #'nitpick-submit
-         :desc "Refresh review to PR head" :m "f" #'nitpick-refresh
-         :desc "Set the diff base"         :m "b" #'nitpick-diff-hl-set-base
-         :desc "Paint changed lines"       :m "H" #'nitpick-diff-hl-line-mode)))
+  (map! :leader :prefix "g" (:prefix "c" :desc "Amend commit" :m "a" #'magit-commit-amend)))
 
 (after! agitjo
   (agitjo-setup "#"))

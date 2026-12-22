@@ -85,6 +85,16 @@ nothing is bound - then bind `nitpick-prefix-map` wherever you like:
 That is what dotless' Doom config does, so the review keys are `SPC g V` there
 as well as `C-c v`: `SPC g V c` comments, `SPC g V l` opens the document.
 
+Bind the map rather than its commands one by one, and a key the package gains
+later arrives with it. A consumer with review commands of its own adds them to
+the same map, so both prefixes agree - dotless puts the pull-request at point
+on `w` and `P` that way. A `(LABEL . COMMAND)` cons is how the description
+comes along; `lookup-key` still answers the command:
+
+```elisp
+(define-key nitpick-prefix-map "w" (cons "PR at point to a worktree" #'my-review-pr))
+```
+
 ## What a comment lands on
 
 Where the draft goes is `nitpick-draft-destination`; what it is *about* is the
@@ -110,12 +120,23 @@ worktree: edit it and the numbers stop being the PR's.
 ## Reviews as Org documents
 
 The default destination. A review is one Org file, keyed by host, repository
-and pull request number:
+and pull request number, and named for the branch as well so a directory of
+them reads as something rather than as a column of numbers:
 
 ```
-~/Documents/org/nitpick/github.com/dlvhdr/gh-dash/447.org
-~/Documents/org/nitpick/git.gutimore.net/gutimore/dotless/99.org
+~/Documents/org/nitpick/github.com/dlvhdr/gh-dash/447-fix-table-widths.org
+~/Documents/org/nitpick/git.gutimore.net/gutimore/dotless/99-nitpick-org.org
 ```
+
+The branch becomes one path component: anything outside letters, digits, dot,
+underscore and hyphen becomes a hyphen, runs collapse, and the ends are trimmed
+so nothing starts with a dot. A head branch that names nothing leaves the
+number alone.
+
+A review is still *identified* by its number, not by its name. The document is
+looked up as `<number>-*.org` or `<number>.org`, so a branch renamed mid-review
+reuses the document it has rather than stranding it beside a new one, and a
+document written before the name carried a branch keeps working.
 
 The host rather than a forge name: which kind of forge it is can be worked out
 from the host, and the host is never ambiguous. `nitpick-org-directory` moves

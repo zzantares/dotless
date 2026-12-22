@@ -102,3 +102,14 @@ check the pull-request out instead."
       (user-error "%s is not on GitHub; check the pull-request out instead"
                   (oref repo slug)))
     (nitpick-pr (format "%s#%s" (oref repo slug) (oref pullreq number)))))
+
+;; The two review keys for the pull-request at point, added to nitpick's own
+;; prefix map so they reach `SPC g V' and `C-c v' alike - `SPC g w' asks which
+;; pull-request, these never do. A (LABEL . COMMAND) cons is what which-key
+;; reads the description from, and `lookup-key' still answers the command.
+;; Here rather than in `parts/nitpick.el' because this file defines them.
+(when (boundp 'nitpick-prefix-map)
+  (define-key nitpick-prefix-map "w"
+              (cons "PR at point to a worktree" #'zz-forge-review-this-pullreq))
+  (define-key nitpick-prefix-map "P"
+              (cons "PR at point, no checkout" #'zz-forge-nitpick-this-pullreq)))
