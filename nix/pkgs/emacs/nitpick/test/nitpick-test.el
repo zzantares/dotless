@@ -4216,6 +4216,72 @@ The stubbed forge is on `nitpick-test--forge-head', which defaults to the head
           (should-error (nitpick-export-submit) :type 'user-error)
           (should-not (nitpick-test--mutation)))))))
 
+(ert-deftest nitpick-test-export-menu-has-a-key-per-verdict ()
+  "The verdict is chosen where the review is sent, not by editing a keyword."
+  (let ((keys (nth 2 (org-export-backend-menu
+                      (org-export-get-backend 'nitpick)))))
+    (should (eq (nth 2 (assq ?p keys)) 'nitpick-export-preview))
+    (should (eq (nth 2 (assq ?s keys)) 'nitpick-export-submit))
+    (should (eq (nth 2 (assq ?c keys)) 'nitpick-export-submit-comment))
+    (should (eq (nth 2 (assq ?a keys)) 'nitpick-export-submit-approve))
+    (should (eq (nth 2 (assq ?r keys)) 'nitpick-export-submit-request-changes))))
+
+(ert-deftest nitpick-test-export-submit-keys-send-nothing-asynchronously ()
+  (nitpick-test--in-review
+    (dolist (command '(nitpick-export-submit-comment
+                       nitpick-export-submit-approve
+                       nitpick-export-submit-request-changes))
+      (should-error (funcall command t) :type 'user-error))))
+
+;; The review document names a Forgejo host; the stubbed forge speaks GraphQL,
+;; so these point its driver at GitHub's rather than at a live instance.
+(defmacro nitpick-test--publishing (&rest body)
+  "Run BODY submitting `nitpick-test--review-doc' to the stubbed forge."
+  (declare (indent 0))
+  `(let ((nitpick-forge-drivers
+          '(("git.gutimore.net" . nitpick-forge-github-submit))))
+     (nitpick-test--in-review
+       (nitpick-test--answering-worktree temporary-file-directory
+         (nitpick-test--with-forge
+           (nitpick-test--with-stubs
+               ((yes-or-no-p (lambda (&rest _) t))
+                (save-buffer (lambda (&rest _) nil)))
+             ,@body))))))
+
+(ert-deftest nitpick-test-export-approving-overrides-the-document ()
+  "Comments that block nothing are posted with an approval, from the one key.
+The document says REQUEST_CHANGES; the key says otherwise and wins."
+  (nitpick-test--publishing
+    (should (equal (nitpick-export-submit-approve) "https://example/r/1"))
+    (should (equal (alist-get 'event (nitpick-test--mutation)) "APPROVE"))
+    ;; and the comments went with it: one request carries verdict and threads
+    (should (= 1 (length (alist-get 'threads (nitpick-test--mutation)))))))
+
+(ert-deftest nitpick-test-export-submit-posts-the-verdict-the-document-names ()
+  "Plain submit stays what it was: a drafted verdict is still honoured."
+  (nitpick-test--publishing
+    (nitpick-export-submit)
+    (should (equal (alist-get 'event (nitpick-test--mutation))
+                   "REQUEST_CHANGES"))))
+
+(ert-deftest nitpick-test-export-writes-back-the-verdict-it-posted ()
+  "The document has to say what was posted, not what it was drafted as."
+  (nitpick-test--capturing
+    (nitpick-test--capture-into src "the prose")
+    (find-file doc)
+    (let ((nitpick-forge-drivers '(("h.example" . nitpick-forge-github-submit)))
+          (nitpick-test--forge-head "abc1234"))
+      (nitpick-test--with-forge
+        (nitpick-test--with-stubs
+            ((yes-or-no-p (lambda (&rest _) t)))
+          (nitpick-export-submit-approve))))
+    (with-temp-buffer
+      (insert-file-contents doc)
+      (should (string-match-p "^#\\+NITPICK_VERDICT: APPROVE$" (buffer-string)))
+      ;; one line, not a second one under the first
+      (goto-char (point-min))
+      (should (= 1 (count-matches "^#\\+NITPICK_VERDICT:" (point-min) (point-max)))))))
+
 (ert-deftest nitpick-test-export-submit-records-what-it-posted ()
   "The record is what makes the refusal above possible, so it must be written."
   (nitpick-test--capturing

@@ -106,9 +106,15 @@ An entry's anchor is read from these properties, not posted as part of it."
     (src-block . nitpick-export-src-block)
     (property-drawer . nitpick-export-property-drawer))
   :menu-entry
+  ;; One key per verdict, so the verdict is chosen where the review is sent
+  ;; rather than by editing a keyword first. `s' is the document's own, which
+  ;; is what a review drafted with a verdict in mind is submitted with.
   '(?n "Export as a pull request review"
        ((?p "Preview what would be posted" nitpick-export-preview)
-        (?s "Submit it to the forge" nitpick-export-submit))))
+        (?s "Submit with the verdict it names" nitpick-export-submit)
+        (?c "Submit as a comment" nitpick-export-submit-comment)
+        (?a "Submit and approve" nitpick-export-submit-approve)
+        (?r "Submit and request changes" nitpick-export-submit-request-changes))))
 
 ;;;; Reading the document
 
@@ -256,23 +262,34 @@ ASYNC is refused: the point of a preview is to read it here and now."
     (when (re-search-forward nitpick-export--submitted-re nil t)
       (string-trim (match-string 1)))))
 
-(defun nitpick-export--record-submitted (url)
-  "Record in the document that it has been posted, as URL."
+(defun nitpick-export--set-keyword (name value)
+  "Set the document's `#+NITPICK_NAME:' keyword to VALUE, adding it if absent.
+An added line goes after the last keyword of the preamble, so it reads with
+the rest rather than after the first entry, where Org stops reading it as a
+keyword at all."
   (save-excursion
     (goto-char (point-min))
-    (let ((line (format "#+NITPICK_SUBMITTED: %s%s"
-                        (format-time-string "[%Y-%m-%d %a %H:%M]")
-                        (if url (concat " " url) ""))))
-      (if (re-search-forward nitpick-export--submitted-re nil t)
+    (let ((line (format "#+NITPICK_%s: %s" name value))
+          (re (format "^#\\+NITPICK_%s:.*$" name)))
+      (if (re-search-forward re nil t)
           (replace-match line t t)
-        ;; After the last keyword of the preamble, so it reads with the rest.
         (goto-char (point-min))
         (if (re-search-forward "^#\\+NITPICK_[A-Z_]+:.*$" nil t)
             (progn (goto-char (match-end 0))
                    (while (looking-at "\n#\\+NITPICK_[A-Z_]+:.*$")
                      (goto-char (match-end 0)))
                    (insert "\n" line))
-          (insert line "\n")))))
+          (insert line "\n"))))))
+
+(defun nitpick-export--record-submitted (review url)
+  "Record in the document that REVIEW has been posted, as URL.
+The verdict is written back as well: a review submitted from the menu was
+submitted with the verdict that key names, and the document has to say what
+was posted rather than what it was drafted as."
+  (nitpick-export--set-keyword "VERDICT" (alist-get 'verdict review))
+  (nitpick-export--set-keyword
+   "SUBMITTED" (concat (format-time-string "[%Y-%m-%d %a %H:%M]")
+                       (if url (concat " " url) "")))
   (save-buffer))
 
 (defun nitpick-export--confirm (review)
@@ -284,9 +301,11 @@ ASYNC is refused: the point of a preview is to read it here and now."
                    (alist-get 'host review)))
     (user-error "Not submitted")))
 
-;;;###autoload
-(defun nitpick-export-submit (&optional async _subtreep _visible-only _body-only)
-  "Publish this review document to the forge it names.
+(defun nitpick-export--publish (verdict async)
+  "Publish this review document to the forge it names, with VERDICT.
+VERDICT nil posts the one the document names, which is what the dispatcher's
+plain submit does; the other keys name a verdict and override it.
+
 Asks first: a published review is not something the forge lets you take back.
 ASYNC is refused - posting belongs to this process, not to a subordinate one
 that the export machinery would run a transcoder in.
@@ -294,7 +313,6 @@ that the export machinery would run a transcoder in.
 A document that has already been posted carries `#+NITPICK_SUBMITTED:' and is
 refused, so that reading a finished review cannot post it a second time.
 Delete that line to post it again on purpose."
-  (interactive)
   (when async (user-error "A review is not submitted asynchronously"))
   (let ((already (nitpick-export--submitted)))
     (when already
@@ -307,14 +325,46 @@ Delete that line to post it again on purpose."
   ;; worktree: the driver's own check is what authoritatively compares against
   ;; the forge, and it cannot be skipped or raced.
   (nitpick-drift-check nil 'no-prompt)
-  (let ((review (nitpick-export--check (nitpick-export-review))))
+  (let ((review (nitpick-export-review)))
+    (when verdict (setf (alist-get 'verdict review) verdict))
+    (setq review (nitpick-export--check review))
     (nitpick-export--confirm review)
     (let ((url (nitpick-forge-submit review)))
-      (nitpick-export--record-submitted url)
+      (nitpick-export--record-submitted review url)
       (message "Published %s review of %s#%s%s"
                (alist-get 'verdict review) (alist-get 'repo review)
                (alist-get 'pr review) (if url (concat ": " url) ""))
       url)))
+
+;;;###autoload
+(defun nitpick-export-submit (&optional async _subtreep _visible-only _body-only)
+  "Publish this review document with the verdict it names.
+ASYNC is refused.  See `nitpick-export--publish'."
+  (interactive)
+  (nitpick-export--publish nil async))
+
+;;;###autoload
+(defun nitpick-export-submit-comment (&optional async _subtreep _visible-only _body-only)
+  "Publish this review document as a plain comment, whatever it names.
+ASYNC is refused.  See `nitpick-export--publish'."
+  (interactive)
+  (nitpick-export--publish "COMMENT" async))
+
+;;;###autoload
+(defun nitpick-export-submit-approve (&optional async _subtreep _visible-only _body-only)
+  "Publish this review document as an approval, whatever it names.
+The comments go with it: a forge takes the verdict and the whole batch of
+threads in one request, so approving is not a separate act from commenting.
+ASYNC is refused.  See `nitpick-export--publish'."
+  (interactive)
+  (nitpick-export--publish "APPROVE" async))
+
+;;;###autoload
+(defun nitpick-export-submit-request-changes (&optional async _subtreep _visible-only _body-only)
+  "Publish this review document requesting changes, whatever it names.
+ASYNC is refused.  See `nitpick-export--publish'."
+  (interactive)
+  (nitpick-export--publish "REQUEST_CHANGES" async))
 
 (provide 'ox-nitpick)
 ;;; ox-nitpick.el ends here

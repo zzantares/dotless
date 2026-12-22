@@ -32,7 +32,10 @@ to, so switching the default takes nothing away.
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
-| `nitpick-export-submit` | Publish the review document to the forge it names (`C-c C-e n s`) |
+| `nitpick-export-submit` | Publish the review document with the verdict it names (`C-c C-e n s`) |
+| `nitpick-export-submit-comment` | Publish it as a plain comment (`C-c C-e n c`) |
+| `nitpick-export-submit-approve` | Publish it as an approval, comments and all (`C-c C-e n a`) |
+| `nitpick-export-submit-request-changes` | Publish it requesting changes (`C-c C-e n r`) |
 | `nitpick-drift-check` | Report how much of the review no longer matches that head |
 | `nitpick-drift-report` | Say so if it has drifted, without ever signalling |
 | `nitpick-gh-comment` | Draft onto a GitHub pending review, whatever the destination |
@@ -160,7 +163,9 @@ with a link.
 
 The keyword preamble is what a submit reads: `#+NITPICK_HOST:` picks the driver,
 and the rest names the pull request to post to. `#+NITPICK_VERDICT:` is the
-event the review is submitted with.
+event a plain submit uses, and what the document is rewritten to say once it
+has been posted - the dispatcher's own verdict keys do not ask it to be edited
+first.
 
 `#+NITPICK_URL:` is the exception - nothing reads it. It is there to be pasted
 somewhere, because `owner/name#number` is not a link and every forge spells the
@@ -196,11 +201,24 @@ time.
 
 `C-c C-e n` in a review document, the export dispatcher's own key, because
 posting a review is an export and not a verb worth remembering separately. `p`
-previews exactly what would be sent, `s` sends it.
+previews exactly what would be sent; the rest send it, one key per verdict:
+
+| Key | Verdict |
+| --- | --- |
+| `s` | the one `#+NITPICK_VERDICT:` names - COMMENT unless the document says otherwise |
+| `c` | COMMENT |
+| `a` | APPROVE |
+| `r` | REQUEST_CHANGES |
+
+A verdict key overrides the keyword and then writes it back, so the document
+records what was posted rather than what it was drafted as. That is what makes
+a non-blocking review one key: the comments ride along with the approval,
+because a forge takes the verdict and the whole batch of threads in one
+request.
 
 What the preview shows is the document read back: the pull request the keywords
-name, the verdict, the summary body, and one block per comment with its anchor
-and its Markdown.
+name, the verdict `s` would use, the summary body, and one block per comment
+with its anchor and its Markdown.
 
 The prose of each comment is transcoded by a backend derived from `ox-md`, so
 Org markup arrives as Markdown - `=draw()=` as `` `draw()` ``, `/always/` as
