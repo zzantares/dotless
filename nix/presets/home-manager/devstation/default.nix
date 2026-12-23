@@ -30,6 +30,7 @@ in
     ./../../../modules/home-manager/appearance
     ./../../../modules/home-manager/dotfiles
     ./../../../modules/home-manager/programs/git
+    ./../../../modules/home-manager/programs/git-wt
     ./../../../modules/home-manager/programs/jujutsu
     ./../../../modules/home-manager/programs/tmux
     ./../../../modules/home-manager/programs/herdr

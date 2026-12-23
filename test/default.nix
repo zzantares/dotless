@@ -16,6 +16,8 @@
   boom-pin = import ./boom-pin.nix { inherit inputs self pkgs; };
   doom-terminal = import ./doom-terminal.nix { inherit inputs self pkgs; };
   ghostty-keybinds = import ./ghostty-keybinds.nix { inherit inputs self pkgs; };
+  git-wt-reap = import ./git-wt-reap.nix { inherit inputs self pkgs; };
+  git-wt-reap-timer = import ./git-wt-reap-timer.nix { inherit inputs self pkgs; };
   herdr-colemak = import ./herdr-colemak.nix { inherit inputs self pkgs; };
   herdr-keys = import ./herdr-keys.nix { inherit inputs self pkgs; };
   nit-capture = import ./nit-capture.nix { inherit inputs self pkgs; };
