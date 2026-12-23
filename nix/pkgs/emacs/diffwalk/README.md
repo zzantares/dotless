@@ -22,20 +22,27 @@ beside it.
 
 ## Keys
 
-In the tree: `RET` hands the point to the diff, `o` opens the file, `d` shows the
-diff of the line at point, `f` stops the diff following the point, `N` narrows,
-`c` colours the files by how much they changed, `r` re-reads, `q` closes,
-`w` `>` `<` size the tree. `j` in the diff steps back
-to the tree the way `l` stepped into it.
+In the tree: `RET` hands the point to the diff, `o` opens the file, `O` the
+other version of it, `d` shows the diff of the line at point, `f` stops the
+diff following the point, `N` narrows, `c` colours the files by how much they
+changed, `r` re-reads, `q` closes, `w` `>` `<` size the tree. `j` in the diff
+steps back to the tree the way `l` stepped into it.
 
 `SPC g T` in a buffer that holds no diff closes a tree instead of opening one.
 
+`O` means something only where the source names two sides. A tree of a diff
+against the worktree has one version to open and says so; a source that holds
+both - two revisions, a review against a base - opens the other from git.
+
+A file git has no version of at all is in no diff, so it is previewed instead:
+`git diff --no-index` against `/dev/null`, in the diff's own half of the pair.
+
 ## The data layer
 
-Underneath is what `nitpick-tree` was extracted down to: git's output parsed, a
-washed magit diff read back, and the paths folded into nodes carrying their
-subtree's line counts. `nitpick` requires that half; its own pane, faces and
-keys stay in nitpick until diffwalk is stable enough to take them.
+Underneath is git's output parsed, a washed magit diff read back, and the paths
+folded into nodes carrying their subtree's line counts. `nitpick` requires that
+half today; the pane below is what a consumer with more to say about a diff -
+a review, with a base revision and two sides - builds on instead of copying.
 
 ## The shape
 
@@ -67,6 +74,8 @@ Both sources answer a list of file plists:
 | `diffwalk-group-sections` | A status or stash buffer's groups, as (NAME . SECTION) |
 | `diffwalk-group-changes` | Every group's files, each tagged with its `:group` |
 | `diffwalk-grouped-p` | Whether a buffer keeps its files under groups |
+| `diffwalk-node-side` | Which version a node's file belongs to, `old` or `new` |
+| `diffwalk-other-side` | The other one |
 
 ## Groups
 
@@ -90,6 +99,41 @@ The same path in two groups is therefore two files and two lines. That is
 correct - they are two different diffs of it - and it is what keeps one tree
 line pointing at exactly one magit section.
 
+## Driving the pane
+
+A consumer that builds its own source opens the pane with it, and reads the
+pane back by its own API rather than by buffer-locals:
+
+| Function | What it does |
+| --- | --- |
+| `diffwalk-open` | Draw the tree of a source beside a diff buffer, and select it |
+| `diffwalk-close` | Give a tree's window back and release its diff |
+| `diffwalk-refresh` | Re-read a tree from what its source says now |
+| `diffwalk-pane-p` | Whether a buffer is a live tree |
+| `diffwalk-pane-of` | The tree navigating a diff buffer |
+| `diffwalk-pane-source` | The source a tree was drawn from |
+| `diffwalk-pane-diff-buffer` | The magit buffer a tree navigates |
+| `diffwalk-pane-buffers` | Its diff and its untracked preview, for taking off screen |
+| `diffwalk-node-at-point` | The node plist of the tree's current line |
+| `diffwalk-goto-file` | Put the point on the tree's line for a file |
+| `diffwalk-visit-buffer` | Show a buffer in the window a visited file lands in |
+
+State that has to outlive a render belongs **on the source**. Every render
+restarts `treemacs-mode`, which wipes the pane's buffer-locals, and `r` is
+`diffwalk-refresh`, which never passes through the consumer - but it hands the
+same source object back, so that is the one thing a render cannot lose.
+Extend the struct rather than keeping a table on the side:
+
+```elisp
+(cl-defstruct (my-review (:include diffwalk-source)
+                         (:constructor my-review-create))
+  revision patch)
+```
+
+`diffwalk-pane-source` then answers the consumer's own type, and
+`my-review-p` is how a global hook tells one of its panes from any other
+tree.
+
 ## The source protocol
 
 A `diffwalk-source` is one place a diff comes from, holding the answers a caller
@@ -105,8 +149,7 @@ caller.
 | `root` | the directory its paths are relative to |
 | `sides` | `(OLD . NEW)`, or nil when they cannot be known |
 | `own` | whether the diff buffer is the source's to narrow and kill |
-| `check-out` | puts a file on disk, or nil when no version of it can be |
-| `visit` | opens one side of a line, or nil for the caller's default |
+| `visit` | opens one side of a node, or nil for the pane's own default |
 
 The first four are required and `diffwalk-make-source` checks them, so a source
 that forgets one fails where it is built rather than where it is read.
@@ -123,6 +166,13 @@ is another call.
 
 `diffwalk-changes` is handed the revision as given. A caller that resolves a
 merge base resolves it first - nitpick does, for its trailing `...`.
+
+`visit` is called with the node, the side to open (`old` or `new`, as
+`diffwalk-node-side` reads it off the node) and the prefix argument the key
+carried. It is where a source says that its files are blobs, or that they have
+to be fetched before any of them can be opened at all. Without one the pane
+opens the new side out of the worktree and refuses the old, which is the diff's
+to read.
 
 `diffwalk-collapse-dirs` is one option: a chain of single-child directories is
 one node, or is not.
@@ -183,7 +233,10 @@ and how many there are. Returning a `:foreground` instead of the default's
 `diffwalk-label-function` is what draws a line, and
 `diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`
 and `diffwalk-mode-hook` are where a consumer puts its own keys, and there
-are open, refresh and close hooks. The indirection is not decoration: treemacs
+are open, refresh and close hooks - `diffwalk-close-hook` is where a consumer
+undoes what opening a tree turned on.  `diffwalk-take-frame`
+clears the frame down to the pair on opening, and saves no layout to put back:
+one saved on opening is stale by the time the reading is done. The indirection is not decoration: treemacs
 node types are global and declare one label, so a consumer adding to a line has
 nowhere else to say so.
 

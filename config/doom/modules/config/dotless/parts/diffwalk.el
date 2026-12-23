@@ -16,6 +16,9 @@
     (evil-define-key 'treemacs diffwalk-mode-map
       (kbd "d") #'diffwalk-visit-diff
       (kbd "o") #'diffwalk-visit
+      ;; The other version, where the source names two - a review's base
+      ;; blob. On a tree of the worktree alone it says so and stops.
+      (kbd "O") #'diffwalk-visit-other
       (kbd "f") #'diffwalk-toggle-follow
       (kbd "c") #'diffwalk-toggle-heatmap
       (kbd "N") #'diffwalk-toggle-narrow
