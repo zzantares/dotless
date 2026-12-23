@@ -40,9 +40,9 @@ A file git has no version of at all is in no diff, so it is previewed instead:
 ## The data layer
 
 Underneath is git's output parsed, a washed magit diff read back, and the paths
-folded into nodes carrying their subtree's line counts. `nitpick` requires that
-half today; the pane below is what a consumer with more to say about a diff -
-a review, with a base revision and two sides - builds on instead of copying.
+folded into nodes carrying their subtree's line counts. `nitpick-tree` is the
+same pane with a review around it: it builds a source, hands it to
+`diffwalk-open`, and keeps the revision, the painting and the two sides.
 
 ## The shape
 
@@ -132,7 +132,7 @@ Extend the struct rather than keeping a table on the side:
 
 `diffwalk-pane-source` then answers the consumer's own type, and
 `my-review-p` is how a global hook tells one of its panes from any other
-tree.
+tree. That is what `nitpick-tree` does.
 
 ## The source protocol
 
@@ -233,8 +233,8 @@ and how many there are. Returning a `:foreground` instead of the default's
 `diffwalk-label-function` is what draws a line, and
 `diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`
 and `diffwalk-mode-hook` are where a consumer puts its own keys, and there
-are open, refresh and close hooks - `diffwalk-close-hook` is where a consumer
-undoes what opening a tree turned on.  `diffwalk-take-frame`
+are open, refresh and close hooks - `diffwalk-close-hook` is where
+`nitpick-tree` undoes the painting a review turned on.  `diffwalk-take-frame`
 clears the frame down to the pair on opening, and saves no layout to put back:
 one saved on opening is stale by the time the reading is done. The indirection is not decoration: treemacs
 node types are global and declare one label, so a consumer adding to a line has
