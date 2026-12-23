@@ -693,6 +693,86 @@ theme, and disabling the old one adds another.  One of them is one redraw."
         (diffwalk-visit-other)
         (should (= folded 2))))))
 
+;;;; Taking the frame
+
+(ert-deftest diffwalk-test-take-frame-does-nothing-by-default ()
+  "The ordinary tree glues itself beside a diff and leaves the frame alone."
+  (with-temp-buffer
+    (let ((diffwalk-take-frame nil)
+          (split (split-window)))
+      (unwind-protect
+          (progn (diffwalk--take-frame (selected-window))
+                 (should (window-live-p split)))
+        (when (window-live-p split) (delete-window split))))))
+
+(ert-deftest diffwalk-test-take-frame-clears-the-frame-when-asked ()
+  "A review has nowhere to put a diff beside a tree in four other windows."
+  (with-temp-buffer
+    (let ((diffwalk-take-frame t)
+          (split (split-window)))
+      (diffwalk--take-frame (selected-window))
+      (should-not (window-live-p split))
+      (should (= (length (window-list nil 'nomini)) 1)))))
+
+(ert-deftest diffwalk-test-take-frame-leaves-a-side-window-alone ()
+  "Deleting from inside a side window is an error, not a layout."
+  (with-temp-buffer
+    (let ((diffwalk-take-frame t)
+          (split (split-window)))
+      (unwind-protect
+          (progn
+            (set-window-parameter (selected-window) 'window-side 'left)
+            (diffwalk--take-frame (selected-window))
+            (should (window-live-p split)))
+        (set-window-parameter (selected-window) 'window-side nil)
+        (when (window-live-p split) (delete-window split))))))
+
+;;;; The untracked file git has no version of
+
+(ert-deftest diffwalk-test-untracked-preview-reads-the-file-as-added-lines ()
+  "`git diff --no-index' against /dev/null, in `diff-mode'."
+  (with-temp-buffer
+    (setq-local diffwalk--source (diffwalk-test--source :label "HEAD"))
+    (diffwalk-test--with-stubs
+        ((diffwalk-git-output
+          (lambda (&rest _) "--- /dev/null\n+++ b/new.el\n+;; new\n")))
+      (let ((buffer (diffwalk--untracked-diff "new.el" "/tmp/wt")))
+        (unwind-protect
+            (with-current-buffer buffer
+              (should (derived-mode-p 'diff-mode))
+              (should buffer-read-only)
+              (should (string-match-p "+;; new" (buffer-string)))
+              (should (equal diffwalk--untracked-file "/tmp/wt/new.el")))
+          (kill-buffer buffer))))))
+
+(ert-deftest diffwalk-test-untracked-preview-says-so-for-an-empty-file ()
+  "An empty file differs from /dev/null in nothing at all."
+  (with-temp-buffer
+    (setq-local diffwalk--source (diffwalk-test--source))
+    (diffwalk-test--with-stubs ((diffwalk-git-output (lambda (&rest _) "")))
+      (let ((buffer (diffwalk--untracked-diff "new.el" "/tmp/wt")))
+        (unwind-protect
+            (should (string-match-p "is empty" (with-current-buffer buffer
+                                                 (buffer-string))))
+          (kill-buffer buffer))))))
+
+(ert-deftest diffwalk-test-reveal-of-an-untracked-node-previews-it ()
+  "git holds no version of it, so there are no sections to scroll to."
+  (let (previewed)
+    (with-temp-buffer
+      (diffwalk-test--with-stubs
+          ((diffwalk--reveal-untracked
+            (lambda (node &optional _select) (setq previewed node)))
+           (diffwalk--reveal-sections
+            (lambda (&rest _) (error "should not be called"))))
+        (diffwalk-reveal '(:file "new.el" :status "?"))
+        (should (equal (plist-get previewed :file) "new.el"))))))
+
+(ert-deftest diffwalk-test-untracked-visit-needs-a-file ()
+  "The command is the preview's; anywhere else it has nothing to open."
+  (with-temp-buffer
+    (should-error (diffwalk-untracked-visit) :type 'user-error)))
+
 ;;;; What a pane holds
 
 (ert-deftest diffwalk-test-pane-accessors-read-the-locals ()

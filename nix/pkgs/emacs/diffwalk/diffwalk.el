@@ -26,6 +26,7 @@
 
 (require 'cl-lib)
 (require 'color)
+(require 'diff-mode)
 (require 'seq)
 (require 'subr-x)
 (require 'diffwalk-core)
@@ -47,6 +48,7 @@
 (defvar treemacs-width)
 (defvar treemacs-space-between-root-nodes)
 (defvar magit-refresh-buffer-hook)
+(defvar magit-git-debug)
 
 ;;;; Options
 
@@ -100,6 +102,15 @@ face name, or nil for no heat.  The default warms the frame's own background,
 so a theme change is picked up by the next draw; returning a `:foreground'
 instead is the quiet version of the same toggle."
   :type 'function
+  :group 'diffwalk)
+
+(defcustom diffwalk-take-frame nil
+  "Whether opening a tree clears the frame down to the pair.
+What the tree drives is the diff beside it, and a layout of four other windows
+has nowhere to put that.  The layout is not given back on closing: a window
+configuration saved on opening is stale by the time the reading is done, and
+restoring it would undo whatever was arranged in the meantime."
+  :type 'boolean
   :group 'diffwalk)
 
 (defcustom diffwalk-width nil
@@ -401,6 +412,15 @@ pair together when windows are split and deleted, not how it is found."
       diffwalk-width
       (if (boundp 'treemacs-width) treemacs-width 40)))
 
+(defun diffwalk--take-frame (diff-window)
+  "Leave DIFF-WINDOW alone on the frame, so the tree has room beside it.
+Nothing is deleted from inside a side window, where it is an error, and
+nothing at all unless `diffwalk-take-frame' asks for it."
+  (when (and diffwalk-take-frame
+             (window-live-p diff-window)
+             (not (window-parameter diff-window 'window-side)))
+    (with-selected-window diff-window (delete-other-windows))))
+
 (defun diffwalk--display (buffer diff-window)
   "Show tree BUFFER beside DIFF-WINDOW as one atom, and return its window.
 An atom so the two are one window for splitting and deletion, which is what
@@ -427,11 +447,33 @@ a tree close without taking its diff with it."
 
 ;;;; The diff beside it
 
+(defun diffwalk--sibling-window ()
+  "Return the window beside the tree in its atom, or nil.
+Where the diff belongs when something else is in it: the atom is the pair, so
+its other half is the diff's window whatever buffer is showing there now."
+  (let* ((window (diffwalk--window))
+         (parent (and window (window-parent window))))
+    (and parent
+         (seq-find (lambda (sibling)
+                     (and (not (eq sibling window))
+                          (eq (window-parent sibling) parent)))
+                   (window-list nil 'nomini)))))
+
+(defun diffwalk--show-buffer (buffer)
+  "Make sure BUFFER is on screen beside the tree, and return its window.
+Where it already is, else the tree's own half of the pair - which is how the
+diff comes back after an untracked file was previewed in its place."
+  (and (buffer-live-p buffer)
+       (or (get-buffer-window buffer)
+           (let ((window (or (diffwalk--diff-window)
+                             (diffwalk--sibling-window))))
+             (if window
+                 (progn (set-window-buffer window buffer) window)
+               (display-buffer buffer))))))
+
 (defun diffwalk--show ()
   "Make sure this tree's diff is on screen, and return its window."
-  (or (diffwalk--diff-window)
-      (and (buffer-live-p diffwalk--diff-buffer)
-           (display-buffer diffwalk--diff-buffer))))
+  (diffwalk--show-buffer diffwalk--diff-buffer))
 
 (defun diffwalk--scope (sections narrow)
   "Put the first of SECTIONS at the top of the current window.
@@ -481,6 +523,71 @@ those are two lines pointing at two sections."
          (all (diffwalk-file-sections buffer parent)))
     (cons all (diffwalk-node-sections all node root))))
 
+;;;; The untracked file git has no version of
+
+(defvar-local diffwalk--untracked-file nil
+  "Absolute name of the untracked file this preview shows.")
+
+(defvar-local diffwalk--untracked-buffer nil
+  "In a tree, the preview buffer it has read an untracked file into.")
+
+(defvar diffwalk-untracked-mode-map
+  (let ((map (make-sparse-keymap)))
+    ;; Both keys: git holds no other version of the file, so there is no
+    ;; other side for the second one to mean.
+    (define-key map (kbd "RET") #'diffwalk-untracked-visit)
+    (define-key map (kbd "S-<return>") #'diffwalk-untracked-visit)
+    map)
+  "Keymap of the untracked preview, composed over `diff-mode-map'.")
+
+(defun diffwalk-untracked-visit ()
+  "Open the untracked file this preview shows."
+  (interactive)
+  (let ((file (or diffwalk--untracked-file
+                  (user-error "Not showing an untracked file"))))
+    (pop-to-buffer-same-window (find-file-noselect file))))
+
+(defun diffwalk--untracked-diff (file root)
+  "Return a buffer showing untracked FILE under ROOT as added lines.
+`git diff --no-index' against `/dev/null', in `diff-mode' rather than as a
+magit section: git holds no version of the file, so it is in no range diff -
+but a file a commit forgot to add is the one most worth reading."
+  (let* ((default-directory root)
+         ;; --no-index exits non-zero whenever the two files differ, which is
+         ;; every time; `magit-git-debug' would report that as a failure.
+         (magit-git-debug nil)
+         (text (diffwalk-git-output "diff" "--no-index" "--" "/dev/null" file))
+         (buffer (get-buffer-create
+                  (format "*diffwalk untracked: %s*"
+                          (diffwalk-source-label diffwalk--source)))))
+    (with-current-buffer buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        ;; An empty file differs from /dev/null in nothing at all.
+        (insert (if (string-empty-p text) (format "%s is empty\n" file) text))
+        (diff-mode)
+        (use-local-map (make-composed-keymap diffwalk-untracked-mode-map
+                                             (current-local-map)))
+        (setq-local default-directory root
+                    diffwalk--untracked-file (expand-file-name file root)
+                    header-line-format (concat " " file "  untracked"))
+        (setq buffer-read-only t)
+        (goto-char (point-min))))
+    buffer))
+
+(defun diffwalk--reveal-untracked (node &optional select)
+  "Show NODE's untracked file on screen, selecting it when SELECT.
+Returns the window it went in."
+  (let* ((root (diffwalk-source-root diffwalk--source))
+         (buffer (diffwalk--untracked-diff (plist-get node :file) root))
+         (pane (current-buffer)))
+    (setq-local diffwalk--untracked-buffer buffer)
+    (diffwalk--claim buffer pane 'no-refresh)
+    (let ((window (diffwalk--show-buffer buffer)))
+      (when (and window select)
+        (select-window window))
+      window)))
+
 (defun diffwalk-reveal (node &optional select)
   "Show NODE's changes in this tree's diff, and return its window.
 Narrowed to NODE when this tree narrows, else the whole diff scrolled so
@@ -490,6 +597,12 @@ hide a file worth reading.
 
 With SELECT the diff window is selected, which is RET: the tree hands the
 point over and magit's own keys take it from there."
+  (if (equal (plist-get node :status) "?")
+      (diffwalk--reveal-untracked node select)
+    (diffwalk--reveal-sections node select)))
+
+(defun diffwalk--reveal-sections (node select)
+  "Show the sections of this tree's diff that NODE covers, as `diffwalk-reveal'."
   (let* ((both (diffwalk--sections node))
          (all (car both))
          (sections (cdr both))
@@ -896,15 +1009,19 @@ treemacs proper pulls it in."
 
 ;;;; Opening, refreshing and closing
 
-(defun diffwalk--claim (diff pane)
-  "Point DIFF at its tree PANE, and give it the keys that walk back."
+(defun diffwalk--claim (diff pane &optional no-refresh)
+  "Point DIFF at its tree PANE, and give it the keys that walk back.
+With NO-REFRESH the refresh hook is left off, which is what a preview that
+magit never drew wants."
   (when (buffer-live-p diff)
     (with-current-buffer diff
       (setq-local diffwalk--pane pane)
       (diffwalk-diff-mode 1)
       ;; magit replaces every section object when it refreshes, and the tree
       ;; holds them: a status buffer refreshes on every stage.
-      (add-hook 'magit-refresh-buffer-hook #'diffwalk-refresh-for-diff nil t))))
+      (unless no-refresh
+        (add-hook 'magit-refresh-buffer-hook
+                  #'diffwalk-refresh-for-diff nil t)))))
 
 (defun diffwalk--release (diff)
   "Take DIFF back off its tree: no pane, no keys, no refresh hook."
@@ -936,6 +1053,10 @@ A tree already drawn for DIFF is re-read rather than doubled."
     (with-current-buffer buffer
       (diffwalk--render source diff items files narrow))
     (diffwalk--claim diff buffer)
+    ;; Before the pair goes up, and only for a tree that is not up already:
+    ;; clearing the frame around an open pair would delete its own half.
+    (unless existing
+      (diffwalk--take-frame diff-window))
     (let ((window (diffwalk--display buffer diff-window)))
       (when window
         (select-window window)
@@ -1040,11 +1161,13 @@ never killed, and the frame is left as it was found."
                           (current-buffer))
                      (diffwalk-pane-of (current-buffer))
                      (user-error "No diffwalk tree here")))
-         (diff (buffer-local-value 'diffwalk--diff-buffer buffer)))
+         (diff (buffer-local-value 'diffwalk--diff-buffer buffer))
+         (preview (buffer-local-value 'diffwalk--untracked-buffer buffer)))
     (with-current-buffer buffer
       (run-hooks 'diffwalk-close-hook)
       (diffwalk--widen))
     (diffwalk--release diff)
+    (diffwalk--release preview)
     (let ((window (get-buffer-window buffer)))
       (when (window-live-p window)
         ;; Out of the atom first: `delete-window' refuses a member whose atom
