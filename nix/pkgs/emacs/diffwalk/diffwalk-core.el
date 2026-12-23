@@ -570,6 +570,19 @@ Unstaged, and those are two lines."
         (diffwalk-sum files :added)
         (diffwalk-sum files :deleted)))
 
+;;;; Which version of a file a node names
+
+(defun diffwalk-node-side (node)
+  "Return the version NODE's file belongs to: `old' or `new'.
+A deleted file is in the old side and nowhere else.  Everything else -
+modified, added, untracked - is in the new side, the way a context line
+resolves to the file you edit."
+  (if (equal (plist-get node :status) "D") 'old 'new))
+
+(defun diffwalk-other-side (side)
+  "Return the side opposite SIDE."
+  (if (eq side 'old) 'new 'old))
+
 ;;;; The source protocol
 
 ;; What the pane asks a diff about, however it was come by: a revision against

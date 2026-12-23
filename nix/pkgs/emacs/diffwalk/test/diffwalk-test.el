@@ -257,7 +257,7 @@ and every step of a red heatmap came out purple."
   "How a second call finds the tree a buffer already has."
   (diffwalk-test--with-buffers
     (diffwalk--claim diff pane)
-    (should (eq (diffwalk--pane-of diff) pane))
+    (should (eq (diffwalk-pane-of diff) pane))
     (should (buffer-local-value 'diffwalk-diff-mode diff))))
 
 (ert-deftest diffwalk-test-release-hands-the-diff-back ()
@@ -265,7 +265,7 @@ and every step of a red heatmap came out purple."
   (diffwalk-test--with-buffers
     (diffwalk--claim diff pane)
     (diffwalk--release diff)
-    (should-not (diffwalk--pane-of diff))
+    (should-not (diffwalk-pane-of diff))
     (should-not (buffer-local-value 'diffwalk-diff-mode diff))))
 
 (ert-deftest diffwalk-test-a-dead-pane-is-not-one ()
@@ -278,7 +278,7 @@ and every step of a red heatmap came out purple."
             (setq-local diffwalk--source (diffwalk-test--source)))
           (diffwalk--claim diff pane)
           (kill-buffer pane)
-          (should-not (diffwalk--pane-of diff)))
+          (should-not (diffwalk-pane-of diff)))
       (kill-buffer diff))))
 
 (ert-deftest diffwalk-test-claim-watches-for-magits-refresh ()
@@ -395,7 +395,7 @@ window, which one pair alone always is."
       (diffwalk--claim diff pane)
       (diffwalk-close pane)
       (should (buffer-live-p diff))
-      (should-not (diffwalk--pane-of diff))
+      (should-not (diffwalk-pane-of diff))
       (with-current-buffer diff
         (should (equal (list (point-min) (point-max)) '(1 301)))))))
 
@@ -585,7 +585,7 @@ theme, and disabling the old one adds another.  One of them is one redraw."
                               diffwalk--diff-buffer d))))
             (set-window-buffer (selected-window) diff)
             (let* ((source (diffwalk-test--source))
-                   (pane (diffwalk--open source diff)))
+                   (pane (diffwalk-open source diff)))
               (unwind-protect
                   (progn
                     (should (eq (nth 1 drawn) diff))
@@ -594,7 +594,7 @@ theme, and disabling the old one adds another.  One of them is one redraw."
                                    '("a.el")))
                     ;; borrowed, so it does not narrow what it was handed
                     (should-not (nth 4 drawn))
-                    (should (eq (diffwalk--pane-of diff) pane)))
+                    (should (eq (diffwalk-pane-of diff) pane)))
                 (kill-buffer pane))))
         (kill-buffer diff)))))
 
@@ -615,10 +615,99 @@ theme, and disabling the old one adds another.  One of them is one redraw."
             (set-window-buffer (selected-window) diff)
             (let* ((diffwalk-narrow t)
                    (source (diffwalk-test--source :own t))
-                   (pane (diffwalk--open source diff)))
+                   (pane (diffwalk-open source diff)))
               (unwind-protect (should narrow)
                 (kill-buffer pane))))
         (kill-buffer diff)))))
+
+;;;; Visiting
+
+(ert-deftest diffwalk-test-visit-hands-the-node-to-the-source ()
+  "A source naming `:visit' is what opens its own files, side and all."
+  (let (asked)
+    (with-temp-buffer
+      (setq-local diffwalk--source
+                  (diffwalk-test--source
+                   :visit (lambda (node side) (setq asked (cons node side)))))
+      (diffwalk-test--with-stubs
+          ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "M"))))
+        (diffwalk-visit)
+        (should (eq (cdr asked) 'new))
+        (should (equal (plist-get (car asked) :file) "a.el"))
+        (diffwalk-visit-other)
+        (should (eq (cdr asked) 'old))))))
+
+(ert-deftest diffwalk-test-visit-other-of-a-deletion-asks-for-the-worktree ()
+  "The side a deleted file is not on is the one `O' means."
+  (let (asked)
+    (with-temp-buffer
+      (setq-local diffwalk--source
+                  (diffwalk-test--source
+                   :visit (lambda (_node side) (setq asked side))))
+      (diffwalk-test--with-stubs
+          ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "D"))))
+        (diffwalk-visit)
+        (should (eq asked 'old))
+        (diffwalk-visit-other)
+        (should (eq asked 'new))))))
+
+(ert-deftest diffwalk-test-visit-without-a-source-visit-reads-the-worktree ()
+  "No `:visit' is the ordinary tree: the new side is a file on disk."
+  (let* ((root (make-temp-file "diffwalk-visit" t))
+         (file (expand-file-name "a.el" root)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert ";; a\n"))
+          (with-temp-buffer
+            (setq-local diffwalk--source
+                        (diffwalk-make-source
+                         :entries (lambda () nil) :diff (lambda () nil)
+                         :label "HEAD" :root root))
+            (diffwalk-test--with-stubs
+                ((diffwalk--node-at-point
+                  (lambda () '(:file "a.el" :status "M")))
+                 (diffwalk--visit-window (lambda () nil)))
+              (let ((buffer (diffwalk-visit)))
+                (unwind-protect
+                    (should (equal (buffer-file-name buffer) file))
+                  (kill-buffer buffer))))))
+      (delete-directory root t))))
+
+(ert-deftest diffwalk-test-visit-without-a-source-visit-refuses-the-old-side ()
+  "A tree alone cannot open what git holds: the diff is where that reads."
+  (with-temp-buffer
+    (setq-local diffwalk--source (diffwalk-test--source))
+    (diffwalk-test--with-stubs
+        ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "D"))))
+      (should-error (diffwalk-visit) :type 'user-error))))
+
+(ert-deftest diffwalk-test-visit-folds-a-directory-either-way ()
+  "Both keys fold on a directory, which has no two versions to pick from."
+  (let ((folded 0))
+    (with-temp-buffer
+      (setq-local diffwalk--source (diffwalk-test--source))
+      (diffwalk-test--with-stubs
+          ((diffwalk--node-at-point (lambda () '(:name "src" :dir t)))
+           (diffwalk--fold (lambda (&optional _arg) (cl-incf folded))))
+        (diffwalk-visit)
+        (diffwalk-visit-other)
+        (should (= folded 2))))))
+
+;;;; What a pane holds
+
+(ert-deftest diffwalk-test-pane-accessors-read-the-locals ()
+  "What a caller reads a pane it did not build by."
+  (let ((diff (generate-new-buffer " *diff*")))
+    (unwind-protect
+        (with-temp-buffer
+          (let ((source (diffwalk-test--source)))
+            (setq-local diffwalk--source source
+                        diffwalk--diff-buffer diff)
+            (should (eq (diffwalk-pane-source) source))
+            (should (eq (diffwalk-pane-diff-buffer) diff))
+            (kill-buffer diff)
+            (should-not (diffwalk-pane-diff-buffer))))
+      (when (buffer-live-p diff) (kill-buffer diff)))))
 
 (provide 'diffwalk-test)
 ;;; diffwalk-test.el ends here

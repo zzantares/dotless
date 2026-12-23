@@ -838,5 +838,19 @@ built by `diffwalk-test--section' carry."
       (should (equal (mapcar (lambda (f) (plist-get f :group)) files)
                      '("Staged"))))))
 
+(ert-deftest diffwalk-core-test-node-side-of-a-deletion-is-the-old-one ()
+  "A deleted file is in the base and nowhere else."
+  (should (eq (diffwalk-node-side '(:file "a.el" :status "D")) 'old)))
+
+(ert-deftest diffwalk-core-test-node-side-of-everything-else-is-new ()
+  "Modified, added, untracked: the version you edit."
+  (dolist (status '("M" "A" "R" "?" nil))
+    (should (eq (diffwalk-node-side (list :file "a.el" :status status)) 'new))))
+
+(ert-deftest diffwalk-core-test-other-side-flips ()
+  "Only two sides, so the other one is the other one."
+  (should (eq (diffwalk-other-side 'old) 'new))
+  (should (eq (diffwalk-other-side 'new) 'old)))
+
 (provide 'diffwalk-core-test)
 ;;; diffwalk-core-test.el ends here

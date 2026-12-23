@@ -355,17 +355,33 @@ drawing it: heat is the background and nothing else."
 
 ;;;; The pair of windows
 
-(defun diffwalk--tree-buffer-p (buffer)
+(defun diffwalk-pane-p (buffer)
   "Whether BUFFER is a live tree."
   (and (bufferp buffer) (buffer-live-p buffer)
        (buffer-local-value 'diffwalk--source buffer)
        t))
 
-(defun diffwalk--pane-of (buffer)
+(defun diffwalk-pane-of (buffer)
   "Return the live tree navigating BUFFER, or nil."
   (and (buffer-live-p buffer)
        (let ((pane (buffer-local-value 'diffwalk--pane buffer)))
-         (and (diffwalk--tree-buffer-p pane) pane))))
+         (and (diffwalk-pane-p pane) pane))))
+
+(defun diffwalk-pane-source (&optional buffer)
+  "Return the `diffwalk-source' tree BUFFER was drawn from, or nil.
+BUFFER defaults to the current one.  What a caller reads a pane it did not
+build by: the revision, the root and the label are all the source's."
+  (let ((buffer (or buffer (current-buffer))))
+    (and (buffer-live-p buffer)
+         (buffer-local-value 'diffwalk--source buffer))))
+
+(defun diffwalk-pane-diff-buffer (&optional buffer)
+  "Return the magit buffer tree BUFFER navigates, or nil if it is gone.
+BUFFER defaults to the current one."
+  (let* ((buffer (or buffer (current-buffer)))
+         (diff (and (buffer-live-p buffer)
+                    (buffer-local-value 'diffwalk--diff-buffer buffer))))
+    (and (buffer-live-p diff) diff)))
 
 (defun diffwalk--window (&optional buffer)
   "Return the window showing tree BUFFER on this frame, or nil."
@@ -589,34 +605,72 @@ selected window, and never a split."
   (or (diffwalk--diff-window)
       (get-mru-window (selected-frame) nil :not-selected)))
 
+(defun diffwalk--fold (&optional arg)
+  "Expand or collapse the directory on the tree's line.
+ARG is treemacs' own prefix argument for one."
+  (if (memq (get-text-property (treemacs-node-at-point) :state)
+            treemacs--open-node-states)
+      (treemacs-collapse-extension-node arg)
+    (treemacs-expand-extension-node arg)))
+
+(defun diffwalk--visit-buffer (buffer)
+  "Show BUFFER in the window a file opened from the tree lands in.
+`switch-to-buffer' in that window rather than `set-window-buffer', so the file
+lands in its history and `C-x left' works as it would have."
+  (let ((window (diffwalk--visit-window)))
+    (if window
+        (with-selected-window window (switch-to-buffer buffer))
+      ;; The tree is the only window: there is nothing to reuse yet.
+      (setq window (display-buffer buffer)))
+    (when window (select-window window))
+    buffer))
+
+(defun diffwalk--visit-worktree (node side)
+  "Open NODE's file out of the worktree, and select the window it lands in.
+What a source that named no `:visit' gets: the new side is a file on disk,
+and the old side is nothing a tree alone can open."
+  (if (eq side 'old)
+      (user-error "%s as it was is the diff's to read, not the tree's"
+                  (plist-get node :file))
+    (let* ((root (diffwalk-source-root diffwalk--source))
+           (file (expand-file-name (plist-get node :file) root)))
+      (unless (file-exists-p file)
+        (user-error "%s is not in the worktree" (plist-get node :file)))
+      (diffwalk--visit-buffer (find-file-noselect file)))))
+
+(defun diffwalk--visit-node (node side)
+  "Open NODE's file as SIDE holds it, and select the window it lands in.
+The source's own `:visit' where it has one - how a caller that knows more
+about the two sides than a worktree says so - and the worktree otherwise."
+  (let ((visit (diffwalk-source-visit diffwalk--source)))
+    (if visit
+        (funcall visit node side)
+      (diffwalk--visit-worktree node side))))
+
 (defun diffwalk-visit (&optional arg)
   "Open the file on the tree's line, or fold the directory on it.
 A directory expands or collapses, as everywhere in treemacs; ARG is treemacs'
-prefix argument for one.  A file opens from the worktree, which every buffer
-a tree is drawn for has behind it.  A deleted file has nothing there to open:
-that version is the diff's to read, which is what RET shows."
+prefix argument for one.  A file opens as the version it belongs to holds it:
+the worktree for one the diff changed or added, and for one it deleted
+nothing - that version is the diff's to read, which is what RET shows."
   (interactive "P")
   (let ((node (diffwalk--node-at-point)))
     (cond
      ((null node) nil)
-     ((plist-get node :dir)
-      (if (memq (get-text-property (treemacs-node-at-point) :state)
-                treemacs--open-node-states)
-          (treemacs-collapse-extension-node arg)
-        (treemacs-expand-extension-node arg)))
-     ((equal (plist-get node :status) "D")
-      (user-error "%s is deleted - RET reads it in the diff"
-                  (plist-get node :file)))
-     (t
-      (let* ((root (diffwalk-source-root diffwalk--source))
-             (file (expand-file-name (plist-get node :file) root))
-             (buffer (find-file-noselect file))
-             (window (diffwalk--visit-window)))
-        (if window
-            (with-selected-window window (switch-to-buffer buffer))
-          (setq window (display-buffer buffer)))
-        (when window (select-window window))
-        buffer)))))
+     ((plist-get node :dir) (diffwalk--fold arg))
+     (t (diffwalk--visit-node node (diffwalk-node-side node))))))
+
+(defun diffwalk-visit-other (&optional arg)
+  "Open the file on the tree's line as the other version holds it.
+The old side for a file the diff changed or added, the new side for one it
+deleted.  ARG folds a directory, which has no two versions."
+  (interactive "P")
+  (let ((node (diffwalk--node-at-point)))
+    (cond
+     ((null node) nil)
+     ((plist-get node :dir) (diffwalk--fold arg))
+     (t (diffwalk--visit-node
+         node (diffwalk-other-side (diffwalk-node-side node)))))))
 
 (defun diffwalk-visit-diff (&optional stay)
   "Show the changes of the line at point in this tree's diff.
@@ -673,6 +727,9 @@ hides the headers and the stashes you drive it by."
     ;; `o' is treemacs' prefix for opening a node in a split.  Here the other
     ;; window is the diff, so splitting it is the friction the tree removes.
     (define-key map "o" #'diffwalk-visit)
+    ;; `O' is the other side, which only a source naming both has.  Bound
+    ;; either way: the command says so itself rather than going missing.
+    (define-key map "O" #'diffwalk-visit-other)
     (define-key map "f" #'diffwalk-toggle-follow)
     ;; `c' is treemacs' prefix for creating files and directories, which a
     ;; tree of a diff that has already happened has no use for.
@@ -740,7 +797,7 @@ on this mode: magit's state binds every plain letter itself."
 With no tree on screen the key does what it does in this buffer with no tree
 on it: a diff no tree navigates is magit's own."
   (interactive)
-  (let* ((pane (diffwalk--pane-of (current-buffer)))
+  (let* ((pane (diffwalk-pane-of (current-buffer)))
          (window (and pane (get-buffer-window pane))))
     (if window
         (select-window window)
@@ -857,11 +914,11 @@ treemacs proper pulls it in."
       (diffwalk-diff-mode -1)
       (setq-local diffwalk--pane nil))))
 
-(defun diffwalk--open (source diff)
+(defun diffwalk-open (source diff)
   "Draw the tree of SOURCE beside DIFF, select it, and return its buffer.
 A tree already drawn for DIFF is re-read rather than doubled."
   (diffwalk--define)
-  (let* ((existing (diffwalk--pane-of diff))
+  (let* ((existing (diffwalk-pane-of diff))
          (files (diffwalk-source-files source))
          (items (diffwalk-build files (diffwalk-source-root source)))
          (narrow (if existing
@@ -919,7 +976,7 @@ An error in one is reported and the rest are still drawn: a theme change must
 not leave every other tree in the old theme's colours."
   (setq diffwalk--retheming nil)
   (dolist (buffer (buffer-list))
-    (when (diffwalk--tree-buffer-p buffer)
+    (when (diffwalk-pane-p buffer)
       (with-current-buffer buffer
         (with-demoted-errors "diffwalk: %S"
           (diffwalk--redraw))))))
@@ -949,7 +1006,7 @@ The scale is the tree's own and the colour the frame's own, so both are read
 again as it is drawn."
   (interactive)
   (setq diffwalk-heatmap (not diffwalk-heatmap))
-  (when (diffwalk--tree-buffer-p (current-buffer))
+  (when (diffwalk-pane-p (current-buffer))
     (diffwalk--redraw))
   (message "diffwalk: heatmap %s" (if diffwalk-heatmap "on" "off")))
 
@@ -961,7 +1018,7 @@ hands out new section objects on every refresh."
   (let ((source diffwalk--source)
         (diff diffwalk--diff-buffer))
     (if (and source (buffer-live-p diff))
-        (save-selected-window (diffwalk--open source diff))
+        (save-selected-window (diffwalk-open source diff))
       (user-error "This tree has no diff left to read"))))
 
 (defun diffwalk-refresh-for-diff ()
@@ -969,7 +1026,7 @@ hands out new section objects on every refresh."
 On screen, not merely alive: magit refreshes on every commit and every
 staging, and pushing a tree in front of a buffer it was closed on is not a
 redraw."
-  (let ((pane (diffwalk--pane-of (current-buffer))))
+  (let ((pane (diffwalk-pane-of (current-buffer))))
     (when (and pane (get-buffer-window pane t))
       (with-current-buffer pane (diffwalk-refresh)))))
 
@@ -979,9 +1036,9 @@ The diff is widened and handed back to magit; a buffer the tree borrowed is
 never killed, and the frame is left as it was found."
   (interactive)
   (let* ((buffer (or buffer
-                     (and (diffwalk--tree-buffer-p (current-buffer))
+                     (and (diffwalk-pane-p (current-buffer))
                           (current-buffer))
-                     (diffwalk--pane-of (current-buffer))
+                     (diffwalk-pane-of (current-buffer))
                      (user-error "No diffwalk tree here")))
          (diff (buffer-local-value 'diffwalk--diff-buffer buffer)))
     (with-current-buffer buffer
@@ -1015,10 +1072,10 @@ magit buffer and the tree is drawn of that."
 
 (defun diffwalk--close-here ()
   "Close the tree of the buffer at point, else the frame's most recent one."
-  (let ((pane (or (diffwalk--pane-of (current-buffer))
+  (let ((pane (or (diffwalk-pane-of (current-buffer))
                   (seq-some (lambda (window)
                               (let ((buffer (window-buffer window)))
-                                (and (diffwalk--tree-buffer-p buffer)
+                                (and (diffwalk-pane-p buffer)
                                      buffer)))
                             (window-list nil 'nomini)))))
     (if pane
@@ -1041,7 +1098,7 @@ diff.  In a buffer that holds no diff the key closes a tree instead."
   (interactive)
   (let ((source (diffwalk--source-here)))
     (if source
-        (diffwalk--open source (current-buffer))
+        (diffwalk-open source (current-buffer))
       (diffwalk--close-here))))
 
 (provide 'diffwalk)
