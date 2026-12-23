@@ -333,6 +333,28 @@ On screen, because `recenter' refuses a buffer its window does not display."
     (should (equal (list (point-min) (point-max)) '(1 301)))
     (should (equal (point) 100))))
 
+(ert-deftest diffwalk-test-reveal-reads-narrow-off-the-tree-not-the-diff ()
+  "`with-selected-window' makes the diff current, where the tree's own local
+reads as the global default - so the flag is settled before the window is."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (with-current-buffer diff (insert (make-string 300 ?x)))
+      (set-window-buffer (selected-window) diff)
+      (with-current-buffer pane
+        (setq-local diffwalk--narrow t)
+        (diffwalk-test--with-stubs
+            ((diffwalk--oref (diffwalk-test--oref-stub))
+             (magit-section-show #'ignore)
+             (diffwalk--sections
+              (lambda (_node)
+                (let ((section (diffwalk-test--section 100 200)))
+                  (cons (list section) (list section))))))
+          ;; The default stays nil, which is what the diff reads.
+          (should-not (default-value 'diffwalk--narrow))
+          (diffwalk-reveal '(:file "a.el" :status "M"))))
+      (with-current-buffer diff
+        (should (equal (list (point-min) (point-max)) '(100 200)))))))
+
 (ert-deftest diffwalk-test-widen-gives-the-diff-its-range-back ()
   "What closing a tree owes the buffer it borrowed."
   (diffwalk-test--with-buffers
@@ -628,9 +650,10 @@ theme, and disabling the old one adds another.  One of them is one redraw."
     (with-temp-buffer
       (setq-local diffwalk--source
                   (diffwalk-test--source
-                   :visit (lambda (node side) (setq asked (cons node side)))))
+                   :visit (lambda (node side &optional _arg)
+                            (setq asked (cons node side)))))
       (diffwalk-test--with-stubs
-          ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "M"))))
+          ((diffwalk-node-at-point (lambda () '(:file "a.el" :status "M"))))
         (diffwalk-visit)
         (should (eq (cdr asked) 'new))
         (should (equal (plist-get (car asked) :file) "a.el"))
@@ -643,9 +666,10 @@ theme, and disabling the old one adds another.  One of them is one redraw."
     (with-temp-buffer
       (setq-local diffwalk--source
                   (diffwalk-test--source
-                   :visit (lambda (_node side) (setq asked side))))
+                   :visit (lambda (_node side &optional _arg)
+                            (setq asked side))))
       (diffwalk-test--with-stubs
-          ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "D"))))
+          ((diffwalk-node-at-point (lambda () '(:file "a.el" :status "D"))))
         (diffwalk-visit)
         (should (eq asked 'old))
         (diffwalk-visit-other)
@@ -664,7 +688,7 @@ theme, and disabling the old one adds another.  One of them is one redraw."
                          :entries (lambda () nil) :diff (lambda () nil)
                          :label "HEAD" :root root))
             (diffwalk-test--with-stubs
-                ((diffwalk--node-at-point
+                ((diffwalk-node-at-point
                   (lambda () '(:file "a.el" :status "M")))
                  (diffwalk--visit-window (lambda () nil)))
               (let ((buffer (diffwalk-visit)))
@@ -678,7 +702,7 @@ theme, and disabling the old one adds another.  One of them is one redraw."
   (with-temp-buffer
     (setq-local diffwalk--source (diffwalk-test--source))
     (diffwalk-test--with-stubs
-        ((diffwalk--node-at-point (lambda () '(:file "a.el" :status "D"))))
+        ((diffwalk-node-at-point (lambda () '(:file "a.el" :status "D"))))
       (should-error (diffwalk-visit) :type 'user-error))))
 
 (ert-deftest diffwalk-test-visit-folds-a-directory-either-way ()
@@ -687,7 +711,7 @@ theme, and disabling the old one adds another.  One of them is one redraw."
     (with-temp-buffer
       (setq-local diffwalk--source (diffwalk-test--source))
       (diffwalk-test--with-stubs
-          ((diffwalk--node-at-point (lambda () '(:name "src" :dir t)))
+          ((diffwalk-node-at-point (lambda () '(:name "src" :dir t)))
            (diffwalk--fold (lambda (&optional _arg) (cl-incf folded))))
         (diffwalk-visit)
         (diffwalk-visit-other)
@@ -774,6 +798,40 @@ theme, and disabling the old one adds another.  One of them is one redraw."
     (should-error (diffwalk-untracked-visit) :type 'user-error)))
 
 ;;;; What a pane holds
+
+(ert-deftest diffwalk-test-undisplay-takes-the-atom-apart-first ()
+  "`delete-window' refuses an atom member whose root is the frame's root."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (set-window-buffer (selected-window) diff)
+      (let ((window (display-buffer-in-atom-window
+                     pane `((window . ,(selected-window))
+                            (side . left)
+                            (dedicated . t)))))
+        (should (window-live-p window))
+        (diffwalk-undisplay pane)
+        (should-not (get-buffer-window pane))
+        ;; The diff stays: only the tree's window was asked for.
+        (should (get-buffer-window diff))))))
+
+(ert-deftest diffwalk-test-undisplay-takes-the-diff-too-when-asked ()
+  "What a caller handing the frame over to something else wants."
+  (diffwalk-test--with-frame
+    (diffwalk-test--with-buffers
+      (let ((other (generate-new-buffer " *diffwalk-test-other*")))
+        (unwind-protect
+            (progn
+              (set-window-buffer (selected-window) diff)
+              (display-buffer-in-atom-window
+               pane `((window . ,(selected-window)) (side . left)
+                      (dedicated . t)))
+              (set-window-buffer (split-window) other)
+              (diffwalk-undisplay pane 'diff-too)
+              (should-not (get-buffer-window pane))
+              (should-not (get-buffer-window diff))
+              ;; And nothing else: the window holding something else stays.
+              (should (get-buffer-window other)))
+          (kill-buffer other))))))
 
 (ert-deftest diffwalk-test-pane-accessors-read-the-locals ()
   "What a caller reads a pane it did not build by."
