@@ -209,12 +209,9 @@ A host with no finder is not an error, and neither is a forge that cannot be
 reached: nitpick asks for the number instead. Finding it is a convenience on the
 way to drafting, and drafting has to work with the network down.
 
-No forge CLI is used beyond `gh`. `tea` and `fj` are not installed here, and
-either would be a second place holding the token the Forgejo driver already has.
-`glab` is installed, and still not used: `glab mr list` takes no host, reading
-one from the checkout or the environment, and glab withholds a token from the
-environment unless the host is also in its own configuration file - a file no
-module can write, because glab demands mode 0600 and keeps its own state in it.
+No forge CLI is used beyond `gh`: `tea`, `fj` and `glab` would each be a second
+place holding a token the drivers already have, and `glab` cannot be pointed at
+a host anyway.
 
 Drafting against a host nitpick cannot submit to works, and says so once per
 session rather than letting you find out at submit time.
@@ -301,33 +298,14 @@ worth knowing:
   the environment first, since that is how the token already reaches scripts
   here.
 
-GitLab is the third driver, and the only one that cannot post a review in a
-single request. Each comment is written as a **draft note**, invisible on the
-merge request until published, and one `draft_notes/bulk_publish` then posts the
-batch with the summary and the verdict together. So a failure part way leaves
-drafts and no review, never half a review - and the next submit finds those
-drafts, says how many there are, and offers to discard them. Further differences
-from the other two:
+GitLab needs `$GITLAB_TOKEN`, or an `auth-source` entry for the host, and takes
+a nested group as it is written. Three things to expect from it:
 
-- A project is one URL-encoded path segment, `group%2Fsub%2Fproject`, so a
-  nested group works and the path is never split into owner and name.
-- A position needs `base_sha`, `start_sha` and `head_sha` from the merge
-  request's `diff_refs`, and the same GET supplies the head for the staleness
-  check below.
-- **An unchanged line needs both line numbers.** GitLab takes `new_line` alone
-  for an added line and `old_line` alone for a removed one, but wants both for a
-  line neither side changed - which is most of what a review anchored on the
-  files on disk comments on. The driver reads the merge request's diff once and
-  pairs the numbers itself; a file GitLab collapsed carries no diff text, so its
-  comments go out on one side and the API decides.
-- There is no range, so a range comment is posted on the line it ends at, as on
-  Gitea.
-- Approval is a separate `approve` request, and it belongs to an API an instance
-  may not have licensed. It runs after the review is published, so a refusal is
-  a message about a missing approval rather than an error about a review that
-  did land. The verdict itself is already recorded: `reviewer_state` is
-  `requested_changes` for REQUEST_CHANGES and `reviewed` otherwise.
-- The token is `$GITLAB_TOKEN`, or an `auth-source` entry for the host.
+- A range comment is posted on the line it ends at, as on Gitea.
+- Drafts already on the merge request would be published with the review, so a
+  submit asks before discarding them. Answering no stops it.
+- Approving may not be permitted on the instance. The review is published either
+  way, and a refused approval is a message, not an error.
 
 Anything the API does not call success is an error carrying what it said. A
 rejected review is never reported as a published one.
