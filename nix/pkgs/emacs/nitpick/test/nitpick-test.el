@@ -3795,10 +3795,7 @@ has to keep working."
     ;; abandoned, so the saving is ours to do on the finishing path alone
     (should (eq (plist-get (nthcdr 5 entry) :no-save) t))
     (should (eq (plist-get (nthcdr 5 entry) :before-finalize)
-                #'nitpick-org--finalize))
-    ;; and the selection the comment was drafted on is dropped on both paths
-    (should (eq (plist-get (nthcdr 5 entry) :after-finalize)
-                #'nitpick-org--release-region))))
+                #'nitpick-org--finalize))))
 
 (defmacro nitpick-test--capturing (&rest body)
   "Run BODY with a real worktree and review tree, `dir' and `doc' bound.
@@ -3857,8 +3854,8 @@ behind."
 
 (defun nitpick-test--capture-region (src text &optional abort)
   "Capture TEXT against a region over the first two lines of SRC.
-Leaves point in the source buffer, so the caller can ask what became of the
-selection the comment was drafted on."
+ABORT `leave-open' stops with the capture buffer still current, which is where
+the selection is asked about; anything else non-nil abandons the capture."
   (find-file src)
   (goto-char (point-min))
   ;; Batch Emacs leaves the mark inert, and the capture reads the region
@@ -3870,12 +3867,18 @@ selection the comment was drafted on."
     (let ((org-capture-entry (nitpick-org-capture-entry)))
       (org-capture))
     (insert text)
-    (if abort (org-capture-kill) (org-capture-finalize))))
+    (cond ((eq abort 'leave-open))
+          (abort (org-capture-kill))
+          (t (org-capture-finalize)))))
 
-(ert-deftest nitpick-test-org-filing-a-comment-drops-the-selection ()
-  "The anchor is in the document; a live region is only the next key's problem."
+(ert-deftest nitpick-test-org-the-selection-goes-with-the-capture-buffer ()
+  "Dropped as the capture comes up, so neither exit key has one left to clear."
   (nitpick-test--capturing
-    (nitpick-test--capture-region src "on both lines")
+    (nitpick-test--capture-region src "on both lines" 'leave-open)
+    (should (string-prefix-p "CAPTURE-" (buffer-name)))
+    (with-current-buffer (find-buffer-visiting src)
+      (should-not mark-active))
+    (org-capture-finalize)
     (with-current-buffer (find-buffer-visiting src)
       (should-not mark-active))))
 
@@ -3886,12 +3889,6 @@ selection the comment was drafted on."
     (with-current-buffer (find-buffer-visiting src)
       (should-not mark-active))))
 
-(ert-deftest nitpick-test-org-release-region-tolerates-a-dead-buffer ()
-  "The buffer a comment was drafted in can be gone by the time this runs."
-  (let ((org-capture-plist (list :nitpick-source (generate-new-buffer " dead"))))
-    (kill-buffer (plist-get org-capture-plist :nitpick-source))
-    (should-not (nitpick-org--release-region))))
-
 (ert-deftest nitpick-test-org-release-region-exits-evil-visual-state ()
   "Evil owns the region while visual state is on, so the state has to go too."
   (let (exited)
@@ -3899,9 +3896,8 @@ selection the comment was drafted on."
         ((evil-visual-state-p (lambda (&rest _) t))
          (evil-exit-visual-state (lambda (&rest _) (setq exited t))))
       (with-temp-buffer
-        (let ((org-capture-plist (list :nitpick-source (current-buffer))))
-          (nitpick-org--release-region)
-          (should exited))))))
+        (nitpick-org--release-region)
+        (should exited)))))
 
 (ert-deftest nitpick-test-org-files-a-comment-with-its-anchor-and-its-lines ()
   "The whole path, through `org-capture' itself rather than around it."

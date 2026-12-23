@@ -151,9 +151,10 @@ beside everything else and `C-c C-c`, `C-c C-k` and refiling behave as they do
 anywhere. Two keys reach the same template: the capture menu, and
 `nitpick-comment`, which binds `org-capture-entry` so no menu appears.
 
-Either key drops the selection the comment was drafted on once the capture is
-over, filed or abandoned: the anchor is in the document by then, and a live
-region is only the next key's problem. Evil's visual state goes with it.
+Either key drops the selection the lines were named by as the capture buffer
+comes up: the anchor has been read by then, and the lines are quoted in the
+capture itself, so neither `C-c C-c` nor `C-c C-k` has one left to clear.
+Evil's visual state goes with it.
 
 A comment is one entry:
 

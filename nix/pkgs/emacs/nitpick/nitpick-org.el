@@ -332,6 +332,17 @@ Ends with `%?', where capture leaves point."
      (nitpick-org--quote target ctx)
      "%?")))
 
+(defun nitpick-org--release-region ()
+  "Drop the selection the lines under review were named by.
+Called once the anchor has been read, so the capture buffer comes up with
+those lines quoted in it and nothing still selected behind it - and neither
+`C-c C-c' nor `C-c C-k' has a selection left to clear."
+  ;; Evil's visual state owns the region while it is on, and `deactivate-mark'
+  ;; alone would leave the state behind still highlighting it.
+  (if (and (fboundp 'evil-visual-state-p) (evil-visual-state-p))
+      (evil-exit-visual-state)
+    (deactivate-mark)))
+
 (defun nitpick-org-capture-template ()
   "Return the capture template for the lines under review at point.
 Called by `org-capture' before the target function, with the original buffer
@@ -341,8 +352,9 @@ It is stashed on the capture plist for `nitpick-org-capture-target' to reuse."
                      (and (use-region-p) (cons (region-beginning) (region-end)))))
          (target (nitpick--comment-target (car-safe bounds) (cdr-safe bounds)))
          (ctx (nitpick-org-pr-context (alist-get 'root target))))
-    (org-capture-put :nitpick-target target :nitpick-pr ctx
-                     :nitpick-source (current-buffer))
+    (org-capture-put :nitpick-target target :nitpick-pr ctx)
+    ;; The anchor is read; nothing downstream wants the region.
+    (nitpick-org--release-region)
     (nitpick-org--entry target ctx)))
 
 (defun nitpick-org-capture-target ()
@@ -369,20 +381,6 @@ in the target function would therefore leave a review file behind for every
   (nitpick-org--ensure-preamble (org-capture-get :nitpick-pr))
   (save-buffer))
 
-(defun nitpick-org--release-region ()
-  "Drop the selection the comment was drafted on, once the capture is over.
-The anchor is in the document by then, so a live region is only the next key's
-problem.  Both paths: an abandoned comment leaves no more behind than a filed
-one."
-  (let ((source (org-capture-get :nitpick-source)))
-    (when (buffer-live-p source)
-      (with-current-buffer source
-        ;; Evil's visual state owns the region while it is on, and
-        ;; `deactivate-mark' alone leaves the state behind highlighting it.
-        (if (and (fboundp 'evil-visual-state-p) (evil-visual-state-p))
-            (evil-exit-visual-state)
-          (deactivate-mark))))))
-
 (defun nitpick-org-capture-entry ()
   "Return nitpick's `org-capture-templates' entry."
   (list nitpick-org-capture-key
@@ -392,8 +390,7 @@ one."
         '(function nitpick-org-capture-template)
         :empty-lines 1
         :no-save t
-        :before-finalize #'nitpick-org--finalize
-        :after-finalize #'nitpick-org--release-region))
+        :before-finalize #'nitpick-org--finalize))
 
 ;;;###autoload
 (defun nitpick-org-register-capture-template ()
