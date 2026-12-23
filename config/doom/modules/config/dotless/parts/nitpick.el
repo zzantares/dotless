@@ -40,37 +40,11 @@
     ;; leaving it to be discovered by a refused submit.
     (nitpick-drift-notify-mode 1))
 
-  ;; the changed-file pane; a second feature, and nix ships no autoloads
+  ;; The review pane is `diffwalk', so its keys are bound once, in
+  ;; `parts/diffwalk.el'; `q' there ends the review too, through
+  ;; `diffwalk-close-hook'. A second feature, and nix ships no autoloads.
   (when (require 'nitpick-tree nil t)
     ;; `nitpick-pr' opens a PR in that pane without checking it out, and
     ;; `nitpick-patch' a diff Emacs was handed - what `git diff | nitpick' calls
     (require 'nitpick-patch nil t)
-    (require 'nitpick-pr nil t)
-    ;; `nitpick-tree-mode-map' alone never sees `d': treemacs' evil state
-    ;; enables motion state, which suppresses plain letters. An auxiliary map
-    ;; on the minor mode is what evil consults first.
-    ;; `r' but not `g': `g' is a prefix in motion state, and taking it would
-    ;; cost `gg'. Non-evil users get `g' from the mode map itself.
-    ;; `o' is treemacs' prefix for opening a node in a split. Here the other
-    ;; window is the diff, so splitting it is the friction the pane removes.
-    (after! treemacs-evil
-      (evil-define-key 'treemacs nitpick-tree-mode-map
-        (kbd "d") #'nitpick-tree-visit-diff
-        (kbd "o") #'nitpick-tree-visit
-        (kbd "O") #'nitpick-tree-visit-other
-        (kbd "f") #'nitpick-tree-toggle-follow
-        (kbd "N") #'nitpick-tree-toggle-narrow
-        (kbd "r") #'nitpick-tree-refresh
-        (kbd "q") #'nitpick-tree-close
-        ;; `<' and `>' resize treemacs' own tree, `w' is a motion in treemacs
-        ;; state. In the pane all three are its width.
-        (kbd ">") #'nitpick-tree-increase-width
-        (kbd "<") #'nitpick-tree-decrease-width
-        (kbd "w") #'nitpick-tree-fit-width))
-    ;; The other half of that pair: `l' in the pane steps into the diff, `j'
-    ;; in the diff steps back. Magit's own evil state binds `j' itself, so
-    ;; the mode map needs an auxiliary one for evil to read first.
-    (after! evil
-      (evil-define-key '(normal motion) nitpick-tree-diff-mode-map
-        (kbd "j") #'nitpick-tree-back
-        (kbd "q") #'nitpick-tree-close))))
+    (require 'nitpick-pr nil t)))

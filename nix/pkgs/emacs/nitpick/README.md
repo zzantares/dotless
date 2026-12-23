@@ -50,11 +50,7 @@ to, so switching the default takes nothing away.
 | `nitpick-pr` | Read a pull request in that pane without checking it out |
 | `nitpick-patch` | Read a patch in that pane - what `git diff \| nitpick` calls |
 | `nitpick-tree-range` | Read two revisions in that pane, neither one checked out |
-| `nitpick-tree-visit-diff` | Reveal the line at point in the diff (`d` in the pane) |
-| `nitpick-tree-toggle-follow` | Stop or resume the diff following the point (`f` in the pane) |
-| `nitpick-tree-toggle-narrow` | Narrow the diff to the line at point, or widen it (`N` in the pane) |
-| `nitpick-tree-fit-width` | Fit the pane to the longest line it draws (`w` in the pane) |
-| `nitpick-tree-increase-width` | Widen the pane (`>` in the pane), `<` narrows it |
+| `nitpick-tree-visit-pick` | Open the file at point as a version picked by name (`C-u o`) |
 | `nitpick-diff-buffer-file` | The same diff for the file being visited, from anywhere |
 | `nitpick-visit` | Open the file at point as the version the line belongs to (`RET`) |
 | `nitpick-visit-other` | Open it as the other version (`S-RET`) |
@@ -459,26 +455,25 @@ since a review document names a repository and not a checkout of it.
 
 ## The diff navigator
 
-`nitpick-tree` opens a treemacs side pane holding only the files that differ
-from the revision under review, nested by directory, and the diff of that
-range beside it - what diffnav draws. Each line carries the file's status
-marker and its line counts.
+`nitpick-tree` opens the tree [diffwalk](../diffwalk/README.md) draws beside a
+diff, over the files of one review: only the files that differ from the
+revision under review, nested by directory with each line's status marker and
+line counts, and the diff of that range beside them.
 
-Moving in the pane narrows the diff to the file at point, or to the subtree of
-the directory at point, so a review reads by walking the pane and a file
-outside what the point covers is not on screen at all. `nitpick-tree-narrow`
-turns that off and `N` toggles it, which is how the whole range is read
-continuously. `nitpick-tree-follow` stops the diff following the point at all,
-`f` toggles that, and `d` is then how a diff is asked for.
+The pane, the folding, the following, the narrowing, the width and every key
+in both halves are diffwalk's, and documented there. `nitpick-tree-narrow`,
+`nitpick-tree-collapse-dirs` and `nitpick-tree-full-frame` are the answers a
+review gives for `diffwalk-narrow`, `diffwalk-collapse-dirs` and
+`diffwalk-take-frame`; the rest of the pane's options are diffwalk's own.
 
-Keys in the pane: `RET` hands the point to the diff, where magit's own keys
-read it and `nitpick-comment` comments on it. `o` opens the real file, where
-diff-hl has already painted the same revision's changes.
+What a review adds is the revision, the painting, which version of a file `o`
+and `O` open, and leaving the screen.
 
-`j` in that diff steps back to the pane, the way `l` stepped into it, so the
-two are walked with one pair of keys - the pane and the diff beside it are
-what diffnav calls its panels, and they switch the same way there. `C-w` does
-it too, from either side.
+A review **is** a `diffwalk-source` - `nitpick-tree-review` extends the struct
+with the revision it was opened for and the patch it was read from, when there
+was one. Nothing else is kept: the pane's buffer-locals are wiped by every
+render, and `r` re-reads the tree without passing through nitpick at all, but
+diffwalk hands the same source back each time.
 
 Opening a file leaves the review: the pane and the diff leave the frame to the
 file, which is an ordinary buffer with ordinary keys - `q` there is whatever
@@ -486,30 +481,11 @@ file, which is an ordinary buffer with ordinary keys - `q` there is whatever
 line the point was on and with the same diff beside it, so reading, fixing and
 reading on is one key each way.
 
-`q`, from either the pane or its diff, is the other way out: it gives the
-frame back, widens the diff and turns the pane's painting off. The pane is
-buried rather than killed, the way magit buries its own buffers, so
-`nitpick-tree` opens that same review again on the line it was left on - in
-the repository it was read from. Anywhere else the key reads the repository
-you are in, and `C-u` always asks for a new review.
-
-Opening takes the frame and `q` gives it back, the way magit's status buffer
-does - the pane and its diff want the frame to themselves. `nitpick-tree-full-frame`
-turns that off.
-
-The pane is resizable, which a treemacs buffer is not: `treemacs-mode` locks
-its windows at `treemacs-width`, and a review is read by the length of its
-names, so the pane unlocks itself. `w` fits it to the longest line it draws,
-capped at half the frame; `>` and `<` resize it by
-`nitpick-tree-width-increment`, with a numeric prefix as a multiplier; and the
-mouse and `C-x }` work on it like any other window. treemacs' own width keys
-cannot do this - they resize `treemacs-get-local-window`, which is the file
-tree, not the pane.
-
-A width given by hand sticks: it is what the pane comes back at, through
-every refresh and every later review, because a reused window is resized to
-the width the display asked for. `nitpick-tree-width` is the width to open at
-before anything is resized, and nil follows `treemacs-width`.
+`q`, from either half, is the other way out: diffwalk's own close, which this
+hangs the undoing of the painting off. The pane is buried rather than killed,
+so `nitpick-tree` opens that same review again on the line it was left on - in
+the repository it was read from. Anywhere else the key reads the repository you
+are in, and `C-u` always asks for a new review.
 
 The revision is the one this worktree last picked, through
 `nitpick-diff-hl-set-base` or through checking out a PR's worktree, and failing
@@ -521,44 +497,18 @@ opened from the pane paint the same changes the pane lists - one keystroke
 instead of `nitpick-diff-hl-set-base` first. A base already picked is left
 alone, and `nitpick-tree-set-base` turns this off.
 
-Those changes are drawn as whole lines, not fringe marks alone: opening the
-pane turns on `nitpick-diff-hl-line-mode`, and a file opened from it gets
+Those changes are drawn as whole lines, not fringe marks alone: opening a
+review turns on `nitpick-diff-hl-line-mode`, and a file opened from it gets
 `diff-hl-mode` buffer-locally if it was off, since otherwise there is nothing
 to paint. `nitpick-tree-paint-lines` turns both off. Nothing happens without
-diff-hl loaded - the line mode reads its highlight slots as it starts.
+diff-hl loaded - the line mode reads its highlight slots as it starts. A
+painting you turned on yourself is yours and survives, and so does the base,
+which is the revision under review rather than a way of drawing it.
 
-Calling it again closes the pane and undoes the painting it turned on - one
-key for both directions. A painting you turned on yourself with
-`nitpick-diff-hl-line-mode` is yours and survives; so does the base, which is
-the revision under review rather than a way of drawing it. The pane buffer is
-buried with its window, so the review it holds can come back.
-
-`C-u` always opens, so it is also how an open pane is pointed somewhere new,
-and `q` in the pane closes it the same way the toggle does - treemacs' own `q`
-would bury the pane and leave the painting on.
-
-`r` re-reads the diff; committing, staging and unstaging redraw it too,
-because git gives no notification of its own and a pane of a diff goes stale
-exactly when the diff does.
-
-What a line says:
-
-- `M` is left off, since most of a review is modifications and the counts
-  already say the file changed. `A`, `D`, `R`, `?` get their letter.
-- A rename names where it came from: the marker says it moved, only the old
-  path says what it was.
-- A binary file says `bin`. git diffs it without ever saying by how much.
-- An untracked file is listed with `?`, and its counts are the pane's own:
-  git has no version of it to diff, so every line of it is counted as added.
-  It is not part of `git diff`, so the forge will not show it either - but a
-  file you forgot to add is the one most worth seeing before you submit. Set
-  `nitpick-tree-show-untracked` to nil for only what the forge sees.
-- A directory carries its whole subtree's counts, so a folded one still says
-  how much is under it and where the bulk of a review is.
-- A chain of directories holding nothing but each other is drawn as one line
-  (`nix/pkgs/emacs`). treemacs does this for real directories through
-  `treemacs-collapse-dirs`; an extension has to do its own, so this one has
-  `nitpick-tree-collapse-dirs`.
+Untracked files are listed with `?` and previewed as the lines they would add;
+they are in no `git diff`, so the forge will not show them either - but a file
+you forgot to add is the one most worth seeing before you submit. Set
+`nitpick-tree-show-untracked` to nil for only what the forge sees.
 
 A deleted file has nothing on disk to open, so it opens from the revision
 instead - the read-only blob magit would show.
@@ -678,36 +628,6 @@ Three magit details, each measured rather than assumed:
   conflict's three sides are read directly, into read-only buffers named the
   way magit names a blob's.
 
-`r` re-reads the diff, and `g` does too outside evil, in place of treemacs'
-`treemacs-refresh` - which redraws the nodes the pane already holds and
-reports success without asking git anything. Fine for a file tree, wrong for a
-snapshot of a diff. `g` is left alone under evil, where it is a prefix and
-taking it would cost `gg`.
-
-`d` is `treemacs-delete-file` in a file tree, and dead under evil, whose
-motion state binds every plain letter to `undefined`. The pane shadows it
-either way, through `nitpick-tree-mode-map` - which also means evil users need
-an auxiliary map for the key to be seen at all:
-
-```elisp
-(after! treemacs-evil
-  (evil-define-key 'treemacs nitpick-tree-mode-map
-    (kbd "d") #'nitpick-tree-visit-diff
-    (kbd "o") #'nitpick-tree-visit
-    (kbd "O") #'nitpick-tree-visit-other
-    (kbd "f") #'nitpick-tree-toggle-follow
-    (kbd "N") #'nitpick-tree-toggle-narrow
-    (kbd "r") #'nitpick-tree-refresh
-    (kbd ">") #'nitpick-tree-increase-width
-    (kbd "<") #'nitpick-tree-decrease-width
-    (kbd "w") #'nitpick-tree-fit-width))
-```
-
-`o` is treemacs' prefix for opening a node in a split. Here the other window
-is the diff, so the pane takes `o` for the file itself. `N` rather than `n`
-for the narrowing toggle: `n` is `treemacs-next-line`, which is how the pane
-is walked.
-
 The diff's own two keys go in magit's section maps, which are text-property
 keymaps and so outrank any minor mode's - there is nowhere else to say it:
 
@@ -723,17 +643,6 @@ keymaps and so outrank any minor mode's - there is nowhere else to say it:
 Twice, because `evil-collection-magit` points `RET` at
 `magit-diff-visit-worktree-file` when it loads, and whichever of the two loads
 last has the say.
-
-treemacs is needed at run time only, and the command loads it. Its extension
-API is macros, which a build without treemacs in scope could not compile -
-and putting treemacs in scope would shadow the copy the user's Emacs installs.
-So the node-type declaration is held as data and evaluated the first time the
-command runs, the same way nitpick waits for diff-hl before advising it.
-Everything that declaration calls is an ordinary byte-compiled function.
-
-One pane, re-rendered per project, the way treemacs shows one tree. It sits in
-slot 1 of treemacs' own side, so it sits alongside a treemacs tree rather than
-replacing it.
 
 ## Reading a diff on standard input
 

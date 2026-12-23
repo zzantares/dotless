@@ -80,6 +80,29 @@ magit or forge does not leave definitions behind."
                  (setcdr cell variables)
                  result))))
 
+(defmacro nitpick-test--with-windows (names &rest body)
+  "Run BODY with a fresh single-window layout and NAMES bound to new buffers."
+  (declare (indent 1))
+  `(let ,(mapcar (lambda (n) `(,n (generate-new-buffer ,(format "*nitpick-test-%s*" n))))
+                 names)
+     (unwind-protect
+         (save-window-excursion (delete-other-windows) ,@body)
+       ,@(mapcar (lambda (n) `(kill-buffer ,n)) names))))
+
+(defun nitpick-test--section (type value &optional start children end)
+  "Return a stand-in for a magit section of TYPE holding VALUE.
+A plist read through the stubbed `nitpick--oref' below: magit's classes are
+not here to instantiate, and every slot the review reads goes through that
+one accessor.  START and END are the section's span, CHILDREN the sections
+under it."
+  (list :type type :value value :start (or start 1) :children children
+        :end end))
+
+(defun nitpick-test--oref-stub ()
+  "Return a `nitpick--oref' stub reading `nitpick-test--section' plists."
+  (lambda (object slot)
+    (plist-get object (intern (concat ":" (symbol-name slot))))))
+
 ;;;; `gh' resolution
 
 (ert-deftest nitpick-test-gh-absolute-path-must-be-executable ()
@@ -1054,294 +1077,209 @@ the forge's own \"Files changed\" - and not what the base gained since."
          (magit-git-string (lambda (&rest _) nil)))
       (should-not (nitpick-diff-hl--suggested-base "/tmp/wt")))))
 
-;;;; Changed-file tree: reading git
+;;;; Changed-file tree: the source it is read from
 ;;
-;; The parsing and the folding are diffwalk's, and tested there.  What is left
-;; here is the revision nitpick hands it.
+;; The parsing, the folding and the pane are diffwalk's, and tested there.
+;; What is left here is the source nitpick hands it.
 
-(ert-deftest nitpick-test-tree-changes-resolves-a-merge-base-first ()
+(defun nitpick-test--review (&rest overrides)
+  "Return a `nitpick-tree-review' with OVERRIDES over good-enough answers."
+  (apply #'nitpick-tree--review-create
+         (append overrides
+                 (list :entries #'ignore :diff #'ignore
+                       :label "HEAD" :root "/tmp/wt"))))
+
+(defmacro nitpick-test--with-review (pane review &rest body)
+  "Run BODY with PANE holding REVIEW, which is what makes it a review pane."
+  (declare (indent 2))
+  `(progn
+     (with-current-buffer ,pane (setq-local diffwalk--source ,review))
+     ,@body))
+
+(ert-deftest nitpick-test-tree-source-resolves-a-merge-base-first ()
   "The `...' suffix is nitpick's to resolve: diffwalk is handed a revision."
-  (let (asked)
+  (let (listed diffed)
     (nitpick-test--with-stubs
         ((magit-git-string (lambda (&rest _) "abc123"))
-         (diffwalk-changes (lambda (_root revision &optional _untracked)
-                             (setq asked revision) nil)))
-      (nitpick-tree--changes "/tmp/wt" "origin/master...")
-      (should (equal asked "abc123")))))
+         (diffwalk-changes (lambda (_root revision &optional _u)
+                             (setq listed revision) nil))
+         (diffwalk-revision-diff (lambda (_root revision)
+                                   (setq diffed revision) nil)))
+      (let ((source (nitpick-tree--revision-source "/tmp/wt" "origin/master...")))
+        (diffwalk-source-files source)
+        (diffwalk-source-diff-buffer source)
+        ;; The base in both, so the file list and the diff cannot disagree.
+        (should (equal listed "abc123"))
+        (should (equal diffed "abc123"))))))
 
-(ert-deftest nitpick-test-tree-changes-refuses-an-unresolvable-base ()
-  "No merge base, no file list: the pane would be of nothing."
+(ert-deftest nitpick-test-tree-source-refuses-an-unresolvable-base ()
+  "No merge base, no file list: the review would be of nothing."
   (nitpick-test--with-stubs
-      ((magit-git-string (lambda (&rest _) nil))
-       (diffwalk-changes (lambda (&rest _) (error "should not be called"))))
-    (should-error (nitpick-tree--changes "/tmp/wt" "origin/master...")
+      ((magit-git-string (lambda (&rest _) nil)))
+    (should-error (nitpick-tree--revision-source "/tmp/wt" "origin/master...")
                   :type 'user-error)))
 
-(ert-deftest nitpick-test-tree-changes-passes-the-untracked-option-on ()
+(ert-deftest nitpick-test-tree-source-passes-the-untracked-option-on ()
   "`nitpick-tree-show-untracked' stays nitpick's option, diffwalk's argument."
   (let (asked)
     (nitpick-test--with-stubs
         ((diffwalk-changes (lambda (_root _revision &optional untracked)
                              (setq asked untracked) nil)))
       (let ((nitpick-tree-show-untracked nil))
-        (nitpick-tree--changes "/tmp/wt" "HEAD")
+        (diffwalk-source-files (nitpick-tree--revision-source "/tmp/wt" "HEAD"))
         (should-not asked))
       (let ((nitpick-tree-show-untracked t))
-        (nitpick-tree--changes "/tmp/wt" "HEAD")
+        (diffwalk-source-files (nitpick-tree--revision-source "/tmp/wt" "HEAD"))
         (should asked)))))
 
-;;;; Changed-file tree: what a line says
+(ert-deftest nitpick-test-tree-source-is-a-review-the-pane-can-read-back ()
+  "The revision and the patch ride on the source, which survives a render."
+  (nitpick-test--with-stubs ((magit-git-string (lambda (&rest _) "abc123")))
+    (let ((source (nitpick-tree--revision-source "/tmp/wt" "origin/master...")))
+      (should (nitpick-tree-review-p source))
+      (should (diffwalk-source-p source))
+      (should (equal (nitpick-tree-review-revision source) "origin/master..."))
+      (should-not (nitpick-tree-review-patch source)))))
 
-(ert-deftest nitpick-test-tree-label-omits-the-marker-of-a-modification ()
-  "`M' is most of a review; the counts already say it changed."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "a.el" :status "M" :added 3 :deleted 1)))
-                 "a.el +3 -1")))
+(ert-deftest nitpick-test-tree-source-is-labelled-by-the-revision-as-picked ()
+  "The base it resolves to is a sha no one asked to see."
+  (nitpick-test--with-stubs
+      ((magit-git-string (lambda (&rest _) "abc123"))
+       (diffwalk-revision-source
+        (lambda (root _revision &optional _untracked)
+          (nitpick-test--review :root root :label "abc123"))))
+    (let ((source (nitpick-tree--revision-source "/tmp/wt" "origin/master...")))
+      (should (equal (diffwalk-source-label source) "origin/master...")))))
 
-(ert-deftest nitpick-test-tree-label-marks-anything-other-than-a-modification ()
-  "Added, deleted, untracked: one letter, git's own."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "a.el" :status "A" :added 9 :deleted 0)))
-                 "a.el A +9"))
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "new.el" :status "?")))
-                 "new.el ?")))
+(ert-deftest nitpick-test-tree-source-carries-both-sides-and-the-visit ()
+  "So `o' and `O' need not work the two revisions out a second time."
+  (nitpick-test--with-stubs
+      ((magit-git-string (lambda (&rest _) "abc123"))
+       (diffwalk-revision-source
+        (lambda (root _revision &optional _untracked)
+          (nitpick-test--review :root root))))
+    (let ((source (nitpick-tree--revision-source "/tmp/wt" "origin/master...")))
+      (should (equal (diffwalk-source-sides source) '("abc123" . "{worktree}")))
+      (should (eq (diffwalk-source-visit source) #'nitpick-tree--visit)))))
 
-(ert-deftest nitpick-test-tree-label-names-where-a-rename-came-from ()
-  "The marker says it moved; only the old path says what it was."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label
-                   '(:name "new.el" :status "R100" :from "src/old.el"
-                     :added 1 :deleted 1)))
-                 "new.el R +1 -1 <- src/old.el")))
-
-(ert-deftest nitpick-test-tree-label-says-bin-instead-of-counting-a-binary ()
-  "git will not count it, so neither does the pane."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "logo.png" :status "M" :binary t)))
-                 "logo.png bin")))
-
-(ert-deftest nitpick-test-tree-label-of-a-directory-counts-its-subtree ()
-  "What a folded directory is hiding, so a collapsed pane still says it."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "src" :dir t :added 8 :deleted 44)))
-                 "src +8 -44")))
-
-(ert-deftest nitpick-test-tree-label-of-a-directory-with-nothing-counted ()
-  "A directory of untracked or binary files is its name alone."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--label '(:name "src" :dir t :added 0 :deleted 0)))
-                 "src")))
-
-(ert-deftest nitpick-test-tree-header-names-the-revision-and-the-totals ()
-  "What is being compared, said once, where it cannot scroll away."
-  (should (equal (substring-no-properties
-                  (nitpick-tree--header "origin/master..." '(2 5 1)))
-                 " vs origin/master...  2 files +5 -1")))
-
-(ert-deftest nitpick-test-tree-header-says-file-for-one-file ()
-  "One file, not one files."
-  (should (string-match-p "1 file "
-                          (substring-no-properties
-                           (nitpick-tree--header "HEAD" '(1 1 0))))))
-
-;;;; Changed-file tree: which window a file opens in
-
-(defmacro nitpick-test--with-windows (names &rest body)
-  "Run BODY with a fresh single-window layout and NAMES bound to new buffers."
-  (declare (indent 1))
-  `(let ,(mapcar (lambda (n) `(,n (generate-new-buffer ,(format "*nitpick-test-%s*" n))))
-                 names)
-     (unwind-protect
-         (save-window-excursion (delete-other-windows) ,@body)
-       ,@(mapcar (lambda (n) `(kill-buffer ,n)) names))))
-
-(ert-deftest nitpick-test-tree-visit-reuses-the-window-already-showing-the-file ()
-  "Opening a file twice must not put a second copy of it on screen."
-  (nitpick-test--with-windows (file)
-    (let ((other (split-window)))
-      (set-window-buffer other file)
-      (should (eq (nitpick-tree--visit-window file) other)))))
-
-(ert-deftest nitpick-test-tree-visit-picks-the-last-used-window ()
-  "Not the pane: `display-buffer' cannot use a side window and splits instead."
-  (nitpick-test--with-windows (file)
-    (let* ((pane (selected-window))
-           (work (split-window)))
-      (select-window work)
-      (select-window pane)
-      (should (eq (nitpick-tree--visit-window file) work)))))
-
-(ert-deftest nitpick-test-tree-visit-finds-no-window-when-it-is-alone ()
-  "Nothing to reuse, so the caller falls back to `display-buffer'."
-  (nitpick-test--with-windows (file)
-    (should-not (nitpick-tree--visit-window file))))
-
-;;;; Changed-file tree: stepping back to the pane
-
-(ert-deftest nitpick-test-tree-diff-map-steps-back-on-j ()
-  "`j' in the diff is the pane, the way `l' in the pane is the diff."
-  (should (eq (lookup-key nitpick-tree-diff-mode-map "j") #'nitpick-tree-back)))
-
-(ert-deftest nitpick-test-tree-back-selects-the-pane ()
-  "From the diff beside it, with both on screen."
-  (nitpick-test--with-windows (pane diff)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (pane-window (selected-window))
-          (diff-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer diff-window diff)
-      (select-window diff-window)
-      (nitpick-tree-back)
-      (should (eq (selected-window) pane-window)))))
-
-(ert-deftest nitpick-test-tree-back-without-a-pane-runs-the-buffers-own-key ()
-  "No pane to step back to, so the key is the one the buffer itself binds."
-  (nitpick-test--with-windows (pane diff)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (ran nil))
-      ;; On screen, not merely current: a keyboard macro runs its commands in
-      ;; the buffer of the selected window.
-      (set-window-buffer (selected-window) diff)
-      (with-current-buffer diff
-        (use-local-map (make-sparse-keymap))
-        (local-set-key "j" (lambda () (interactive) (setq ran t)))
-        (nitpick-tree-diff-mode 1)
-        (should (eq (key-binding "j") #'nitpick-tree-back)))
-      (execute-kbd-macro "j")
-      (should ran))))
-
-(ert-deftest nitpick-test-tree-unclaimed-binding-looks-past-the-mode ()
-  "What the key would be is the buffer's answer, not the review's own."
-  (with-temp-buffer
-    (use-local-map (make-sparse-keymap))
-    (local-set-key "j" #'ignore)
-    (nitpick-tree-diff-mode 1)
-    (should (eq (nitpick-tree--unclaimed-binding "j") #'ignore))))
-
-(ert-deftest nitpick-test-tree-claim-turns-the-mode-on ()
-  "Every diff the pane reads gets the key, and gets it once."
-  (nitpick-test--with-windows (diff)
-    (should (eq (nitpick-tree--claim diff) diff))
-    (should (buffer-local-value 'nitpick-tree-diff-mode diff))))
-
-(ert-deftest nitpick-test-tree-claim-normalizes-evil-keymaps ()
-  "Evil reads the mode's auxiliary map when it normalizes a buffer, and a
-mode turning on is not that: without it the diff keeps magit's `j'."
-  (nitpick-test--with-windows (diff)
-    (let ((normalized 0))
-      (nitpick-test--with-stubs
-          ((evil-normalize-keymaps (lambda (&optional _state) (cl-incf normalized))))
-        (nitpick-tree--claim diff)
-        (should (= normalized 1))))))
-
-(ert-deftest nitpick-test-tree-claim-tolerates-a-dead-buffer ()
-  "A diff that was killed is not a reason for the pane to fail."
-  (should-not (nitpick-tree--claim nil)))
+(ert-deftest nitpick-test-tree-patch-source-reads-its-files-off-the-diff ()
+  "A patch has no git to ask: the file list is the washed buffer's own."
+  (let ((washed (generate-new-buffer " *washed*"))
+        (read nil))
+    (unwind-protect
+        (nitpick-test--with-stubs
+            ((diffwalk-diff-changes (lambda (buffer) (setq read buffer) nil)))
+          (let ((source (nitpick-tree--patch-source
+                         "/tmp/wt" (list :label "PR 1" :sides '("a" . "b")
+                                         :diff (lambda () washed)))))
+            (should (equal (diffwalk-source-label source) "PR 1"))
+            (should (equal (diffwalk-source-sides source) '("a" . "b")))
+            (should (eq (diffwalk-source-visit source) #'nitpick-tree--visit))
+            (diffwalk-source-files source)
+            (should (eq read washed))))
+      (kill-buffer washed))))
 
 ;;;; Changed-file tree: leaving the review for a file
-
-(ert-deftest nitpick-test-tree-diff-map-closes-on-q ()
-  "`q' is the review's own key in both of its halves."
-  (should (eq (lookup-key nitpick-tree-diff-mode-map "q") #'nitpick-tree-close)))
 
 (ert-deftest nitpick-test-tree-suspend-takes-the-pane-off-screen ()
   "The window goes, the buffer stays: the review is resumed, not closed."
   (nitpick-test--with-windows (pane file)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (pane-window (selected-window))
-          (file-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer file-window file)
-      (select-window file-window)
-      (nitpick-tree--suspend)
-      (should-not (nitpick-tree--window))
-      (should (buffer-live-p pane))
-      (should (eq (selected-window) file-window)))))
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((pane-window (selected-window))
+            (file-window (split-window)))
+        (set-window-buffer pane-window pane)
+        (set-window-buffer file-window file)
+        (select-window file-window)
+        (nitpick-test--with-stubs ((diffwalk-pane-buffers (lambda (&rest _) nil)))
+          (nitpick-tree--suspend))
+        (should-not (get-buffer-window pane))
+        (should (buffer-live-p pane))
+        (should (eq (selected-window) file-window))))))
 
 (ert-deftest nitpick-test-tree-suspend-takes-the-diff-off-screen-too ()
   "Both halves leave the frame to the file, not just the pane."
-  (nitpick-test--with-windows (diff file)
-    (let ((nitpick-tree--diff-buffer diff)
-          (diff-window (selected-window))
-          (file-window (split-window)))
-      (set-window-buffer diff-window diff)
-      (set-window-buffer file-window file)
-      (select-window file-window)
-      (nitpick-tree--suspend)
-      (should-not (get-buffer-window diff))
-      (should (buffer-live-p diff)))))
+  (nitpick-test--with-windows (pane diff file)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((diff-window (selected-window))
+            (file-window (split-window)))
+        (set-window-buffer diff-window diff)
+        (set-window-buffer file-window file)
+        (select-window file-window)
+        (nitpick-test--with-stubs
+            ((diffwalk-pane-buffers (lambda (&rest _) (list diff))))
+          (nitpick-tree--suspend))
+        (should-not (get-buffer-window diff))
+        (should (buffer-live-p diff))))))
 
 (ert-deftest nitpick-test-tree-suspend-keeps-the-last-window ()
   "A file opened into the pane's own window leaves nothing to delete."
   (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
       (set-window-buffer (selected-window) pane)
-      (nitpick-tree--suspend)
+      (nitpick-test--with-stubs ((diffwalk-pane-buffers (lambda (&rest _) nil)))
+        (nitpick-tree--suspend))
       (should (window-live-p (selected-window))))))
 
 (ert-deftest nitpick-test-tree-visit-from-the-pane-diff-leaves-the-review ()
   "`RET' in the diff opens a file, and a file is where the review ends."
   (nitpick-test--with-windows (pane file)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (pane-window (selected-window))
-          (file-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer file-window file)
-      (select-window file-window)
-      (with-current-buffer file
-        (nitpick-tree-diff-mode 1)
-        (should (eq (nitpick-tree--visit-leaves (lambda () 'visited)) 'visited)))
-      (should-not (nitpick-tree--window)))))
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((pane-window (selected-window))
+            (file-window (split-window)))
+        (set-window-buffer pane-window pane)
+        (set-window-buffer file-window file)
+        (select-window file-window)
+        (nitpick-test--with-stubs
+            ((diffwalk-pane-of (lambda (&rest _) pane))
+             (diffwalk-pane-buffers (lambda (&rest _) nil)))
+          (with-current-buffer file
+            (setq-local diffwalk-diff-mode t)
+            (should (eq (nitpick-tree--visit-leaves (lambda () 'visited))
+                        'visited))))
+        (should-not (get-buffer-window pane))))))
 
 (ert-deftest nitpick-test-tree-visit-from-another-diff-leaves-it-alone ()
-  "Any other diff in Emacs knows nothing of the pane and must not close it."
+  "Any other diff in Emacs knows nothing of the review and must not close it."
   (nitpick-test--with-windows (pane file)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (pane-window (selected-window))
-          (file-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer file-window file)
-      (select-window file-window)
-      (with-current-buffer file
-        (nitpick-tree--visit-leaves #'ignore))
-      (should (nitpick-tree--window)))))
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((pane-window (selected-window))
+            (file-window (split-window)))
+        (set-window-buffer pane-window pane)
+        (set-window-buffer file-window file)
+        (select-window file-window)
+        (nitpick-test--with-stubs ((diffwalk-pane-of (lambda (&rest _) nil)))
+          (with-current-buffer file
+            (nitpick-tree--visit-leaves #'ignore)))
+        (should (get-buffer-window pane))))))
 
 (ert-deftest nitpick-test-tree-resumes-the-review-it-was-read-with ()
   "Root, revision and patch come off the pane, not off the current buffer."
   (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree-buffer-name (buffer-name pane)))
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "origin/master"
-                    nitpick-tree--patch '(:label "PR 1")))
-      (should (equal (nitpick-tree--suspended-args)
+    (nitpick-test--with-review pane (nitpick-test--review
+                                     :revision "origin/master"
+                                     :patch '(:label "PR 1"))
+      (should (equal (nitpick-tree--suspended)
                      '("/tmp/wt" "origin/master" (:label "PR 1")))))))
 
 (ert-deftest nitpick-test-tree-resumes-nothing-while-the-pane-is-up ()
   "On screen the command is a toggle, so there is nothing to put back."
   (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree-buffer-name (buffer-name pane)))
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
       (set-window-buffer (selected-window) pane)
-      (should-not (nitpick-tree--suspended-args)))))
+      (should-not (nitpick-tree--suspended)))))
 
 (ert-deftest nitpick-test-tree-resumes-nothing-in-another-repository ()
   "The key is for a review of the repository you are in, not yesterday's."
   (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree-buffer-name (buffer-name pane)))
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp"))
-      (nitpick-test--with-stubs
-          ((magit-toplevel (lambda (&rest _) "/usr")))
-        (should-not (nitpick-tree--suspended-args)))
-      (nitpick-test--with-stubs
-          ((magit-toplevel (lambda (&rest _) "/tmp/")))
-        (should (nitpick-tree--suspended-args))))))
+    (nitpick-test--with-review pane (nitpick-test--review :root "/tmp"
+                                                          :revision "HEAD")
+      (should-not (nitpick-tree--suspended "/usr"))
+      (should (nitpick-tree--suspended "/tmp/")))))
 
 (ert-deftest nitpick-test-tree-resumes-nothing-without-a-pane ()
   "No review was left anywhere, so the command reads the current repository."
-  (let ((nitpick-tree-buffer-name " *nitpick-test-absent*"))
-    (should-not (nitpick-tree--suspended-args))))
+  (nitpick-test--with-stubs ((nitpick-tree--panes (lambda () nil)))
+    (should-not (nitpick-tree--suspended))))
 
 ;;;; diff-hl: inferring the base from the commit graph
 
@@ -1525,8 +1463,8 @@ run before diff-hl has defined them."
 
 ;;;; Changed-file tree: closing it again
 
-(ert-deftest nitpick-test-tree-unpaint-turns-off-what-the-pane-turned-on ()
-  "Closing undoes the pane's own painting."
+(ert-deftest nitpick-test-tree-unpaint-turns-off-what-the-review-turned-on ()
+  "Closing undoes the review's own painting."
   (let ((nitpick-tree--painted t)
         (called nil))
     (nitpick-test--with-stubs
@@ -1536,7 +1474,7 @@ run before diff-hl has defined them."
       (should-not nitpick-tree--painted))))
 
 (ert-deftest nitpick-test-tree-unpaint-leaves-the-users-own-painting-alone ()
-  "A mode turned on with the command for it is not the pane's to turn off."
+  "A mode turned on with the command for it is not a review's to turn off."
   (let ((nitpick-tree--painted nil)
         (called nil))
     (nitpick-test--with-stubs
@@ -1544,76 +1482,84 @@ run before diff-hl has defined them."
       (nitpick-tree--unpaint)
       (should-not called))))
 
-(ert-deftest nitpick-test-tree-close-buries-the-buffer-with-the-window ()
-  "Buried the way magit buries its own, so the review comes back as it was."
-  (let ((nitpick-tree-buffer-name "*nitpick-test-pane*")
-        (nitpick-tree--painted nil))
-    (unwind-protect
-        (progn
-          (get-buffer-create nitpick-tree-buffer-name)
-          (save-window-excursion
-            (delete-other-windows)
-            (set-window-buffer (split-window) nitpick-tree-buffer-name)
-            (should (nitpick-tree--window))
-            (nitpick-tree-close)
-            (should-not (nitpick-tree--window))
-            (should (buffer-live-p (get-buffer nitpick-tree-buffer-name)))))
-      (kill-buffer nitpick-tree-buffer-name))))
-
-(ert-deftest nitpick-test-tree-close-deletes-the-pane-it-was-pressed-in ()
-  "`q' is pressed in the pane, so its own window is the one that must go."
-  (nitpick-test--with-windows (pane other)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (nitpick-tree--painted nil)
-          (nitpick-tree--window-config nil))
-      (set-window-buffer (selected-window) other)
-      (let ((pane-window (split-window)))
-        (set-window-buffer pane-window pane)
-        (select-window pane-window)
-        (nitpick-tree-close)
-        (should-not (nitpick-tree--window))
-        (should (buffer-live-p pane))))))
-
-(ert-deftest nitpick-test-tree-close-releases-the-diff ()
-  "Off screen the diff is a magit buffer again: no pane, no `j' and no `q'."
-  (nitpick-test--with-windows (diff)
-    (let ((nitpick-tree-buffer-name "*nitpick-test-absent-pane*")
-          (nitpick-tree--diff-buffer diff)
-          (nitpick-tree--painted nil))
-      (nitpick-tree--claim diff)
-      (should (buffer-local-value 'nitpick-tree-diff-mode diff))
-      (nitpick-tree-close)
-      (should-not (buffer-local-value 'nitpick-tree-diff-mode diff)))))
-
-(ert-deftest nitpick-test-tree-suspend-buries-what-it-takes-off-screen ()
-  "Both ways out put the pane at the back of the buffer list."
-  (nitpick-test--with-windows (pane file)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (pane-window (selected-window))
-          (file-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer file-window file)
-      (select-window file-window)
-      (switch-to-buffer pane)
-      (switch-to-buffer file)
-      (nitpick-tree--suspend)
-      (should (eq (car (last (buffer-list))) pane)))))
-
-(ert-deftest nitpick-test-tree-suspend-keeps-the-diff-claimed ()
-  "A review left for a file is still the pane's: `q' there still closes it."
-  (nitpick-test--with-windows (pane diff)
-    (let ((nitpick-tree-buffer-name (buffer-name pane))
-          (nitpick-tree--diff-buffer diff))
-      (nitpick-tree--claim diff)
+(ert-deftest nitpick-test-tree-unpaint-waits-for-the-last-review ()
+  "The painting is global, and a review still on screen is still asking."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
       (set-window-buffer (selected-window) pane)
-      (nitpick-tree--suspend)
-      (should (buffer-local-value 'nitpick-tree-diff-mode diff)))))
+      (let ((nitpick-tree--painted t)
+            (called nil))
+        (nitpick-test--with-stubs
+            ((nitpick-diff-hl-line-mode (lambda (&rest args) (setq called args))))
+          (nitpick-tree--unpaint)
+          (should-not called)
+          (should nitpick-tree--painted))))))
 
-(ert-deftest nitpick-test-tree-close-is-fine-with-no-pane-at-all ()
-  "Nothing open is not an error, so the key is safe to lean on."
-  (let ((nitpick-tree-buffer-name "*nitpick-test-absent-pane*")
-        (nitpick-tree--painted nil))
-    (should-not (nitpick-tree-close))))
+(ert-deftest nitpick-test-tree-unpaint-ignores-a-review-off-screen ()
+  "A review buried by `q' is over; one suspended by `o' never gets here."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((nitpick-tree--painted t)
+            (called nil))
+        (nitpick-test--with-stubs
+            ((nitpick-diff-hl-line-mode (lambda (&rest args) (setq called args))))
+          (nitpick-tree--unpaint)
+          (should (equal called '(-1))))))))
+
+(ert-deftest nitpick-test-tree-close-hands-the-pane-to-diffwalk ()
+  "The windows, the widening and the claim are diffwalk's to give back."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((nitpick-tree--painted nil)
+            (closed nil))
+        (nitpick-test--with-stubs
+            ((diffwalk-close (lambda (buffer) (setq closed buffer))))
+          (with-current-buffer pane (nitpick-tree-close))
+          (should (eq closed pane)))))))
+
+(ert-deftest nitpick-test-tree-closing-the-last-review-unpaints ()
+  "`q' in the pane is diffwalk's own key, and the hook is what ends a review.
+The pane's own window has not gone yet - the hook runs before it does - so it
+must not count as a review still asking for the painting."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (set-window-buffer (selected-window) pane)
+      (let ((nitpick-tree--painted t)
+            (called nil))
+        (nitpick-test--with-stubs
+            ((nitpick-diff-hl-line-mode (lambda (&rest args) (setq called args))))
+          (with-current-buffer pane (nitpick-tree--closed))
+          (should (equal called '(-1))))))))
+
+(ert-deftest nitpick-test-tree-closing-a-plain-tree-ends-no-review ()
+  "`diffwalk-close-hook' is global; a tree that is no review must pass through."
+  (nitpick-test--with-windows (tree)
+    (let ((nitpick-tree--painted t)
+          (called nil))
+      (nitpick-test--with-stubs
+          ((nitpick-diff-hl-line-mode (lambda (&rest args) (setq called args))))
+        (with-current-buffer tree (nitpick-tree--closed))
+        (should-not called)
+        (should nitpick-tree--painted)))))
+
+(ert-deftest nitpick-test-tree-close-finds-the-review-from-its-diff ()
+  "`q' is pressed in either half, and the diff knows which pane drives it."
+  (nitpick-test--with-windows (pane diff)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((nitpick-tree--painted nil)
+            (closed nil))
+        (nitpick-test--with-stubs
+            ((diffwalk-pane-of (lambda (&rest _) pane))
+             (diffwalk-close (lambda (buffer) (setq closed buffer))))
+          (with-current-buffer diff (nitpick-tree-close))
+          (should (eq closed pane)))))))
+
+(ert-deftest nitpick-test-tree-close-refuses-where-there-is-no-review ()
+  "Nothing open is an error the key says out loud, not a silent no-op."
+  (let ((nitpick-tree--painted nil))
+    (nitpick-test--with-stubs ((diffwalk-pane-of (lambda (&rest _) nil)))
+      (with-temp-buffer
+        (should-error (nitpick-tree-close) :type 'user-error)))))
 
 (ert-deftest nitpick-test-tree-closes-when-called-with-no-revision ()
   "The interactive form answers (nil nil) for a pane that is already open."
@@ -1636,10 +1582,6 @@ run before diff-hl has defined them."
       (nitpick-tree "/tmp/wt" "master...")
       (should (equal opened '("/tmp/wt" "master..." nil)))
       (should-not closed))))
-
-(ert-deftest nitpick-test-tree-pane-binds-q-to-its-own-close ()
-  "`treemacs-quit' buries the pane and leaves the painting on."
-  (should (eq (lookup-key nitpick-tree-mode-map "q") #'nitpick-tree-close)))
 
 ;;;; Diffing the file being visited
 
@@ -1696,553 +1638,6 @@ run before diff-hl has defined them."
 (ert-deftest nitpick-test-prefix-map-binds-d-to-the-file-diff ()
   "`d' is the file's diff wherever it is pressed: the pane, or the file."
   (should (eq (lookup-key nitpick-prefix-map "d") #'nitpick-diff-buffer-file)))
-
-;;;; Changed-file tree: the diff beside the pane
-
-(defun nitpick-test--section (type value &optional start children end)
-  "Return a stand-in for a magit section of TYPE holding VALUE.
-A plist read through the stubbed `nitpick--oref' below: magit's classes are
-not here to instantiate, and every slot the pane reads goes through that one
-accessor.  START and END are the section's span, CHILDREN the sections under
-it."
-  (list :type type :value value :start (or start 1) :children children
-        :end end))
-
-(defun nitpick-test--oref-stub ()
-  "Return a `nitpick--oref' stub reading `nitpick-test--section' plists."
-  (lambda (object slot)
-    (plist-get object (intern (concat ":" (symbol-name slot))))))
-
-(ert-deftest nitpick-test-tree-build-diff-asks-for-the-whole-range ()
-  "One `git diff' per review, not one per file: no pathspec at all.
-The user's diff arguments are kept; the pathspec magit answers with - its
-last diff's - is dropped, the way `nitpick-diff-show' drops it."
-  (let ((sent nil)
-        (noselect nil))
-    (nitpick-test--with-stubs
-        ((magit-diff-arguments (lambda (&rest _) '(("--stat") ("stale.el"))))
-         (magit-diff-range
-          (lambda (rev args files)
-            (setq sent (list rev args files)
-                  noselect magit-display-buffer-noselect)
-            (current-buffer))))
-      (nitpick-tree--build-diff "/tmp/wt" "origin/master")
-      (should (equal sent '("origin/master" ("--stat") nil)))
-      ;; The pane keeps the point: magit would select the diff it displays.
-      (should noselect))))
-
-(ert-deftest nitpick-test-tree-build-diff-resolves-a-merge-base-revision ()
-  "A trailing `...' is the merge base here too, as everywhere in nitpick."
-  (let ((sent nil))
-    (nitpick-test--with-stubs
-        ((magit-diff-arguments (lambda (&rest _) '(nil nil)))
-         (magit-git-string (lambda (&rest args)
-                             (and (equal (car args) "merge-base") "abc123")))
-         (magit-diff-range (lambda (rev &rest _)
-                             (setq sent rev)
-                             (current-buffer))))
-      (nitpick-tree--build-diff "/tmp/wt" "origin/master...")
-      (should (equal sent "abc123")))))
-
-(ert-deftest nitpick-test-tree-build-diff-remembers-the-buffer-it-read ()
-  "Which is what the next reveal scrolls instead of reading the range again."
-  (let ((nitpick-tree--diff-buffer nil))
-    (nitpick-test--with-windows (diff)
-      (nitpick-test--with-stubs
-          ((magit-diff-arguments (lambda (&rest _) '(nil nil)))
-           (magit-diff-range (lambda (&rest _) diff)))
-        (should (eq (nitpick-tree--build-diff "/tmp/wt" "master") diff))
-        (should (eq nitpick-tree--diff-buffer diff))
-        ;; And is not read a second time.
-        (nitpick-test--with-stubs
-            ((magit-diff-range (lambda (&rest _) (error "already read"))))
-          (should (eq (nitpick-tree--ensure-diff "/tmp/wt" "master") diff)))))))
-
-(ert-deftest nitpick-test-tree-build-diff-insists-on-a-buffer ()
-  "Everything downstream scrolls that buffer; nil would fail line by line."
-  (let ((nitpick-tree--diff-buffer nil))
-    (nitpick-test--with-stubs
-        ((magit-diff-arguments (lambda (&rest _) '(nil nil)))
-         (magit-diff-range (lambda (&rest _) nil)))
-      (should-error (nitpick-tree--build-diff "/tmp/wt" "master")))))
-
-(ert-deftest nitpick-test-tree-main-window-passes-over-a-side-window ()
-  "The pane lives in one, and a side window shows nothing but the pane."
-  (nitpick-test--with-windows (side main)
-    (set-window-buffer (selected-window) main)
-    (display-buffer-in-side-window side '((side . left) (slot . 1)))
-    (should (eq (nitpick-tree--main-window) (get-buffer-window main)))))
-
-(ert-deftest nitpick-test-tree-diff-is-on-screen-only-when-a-window-shows-it ()
-  "A refresh re-reads the range only when it would land where it already is."
-  (nitpick-test--with-windows (other diff)
-    (let ((nitpick-tree--diff-buffer diff))
-      (set-window-buffer (selected-window) other)
-      (should-not (nitpick-tree--diff-on-screen-p))
-      (set-window-buffer (selected-window) diff)
-      (should (nitpick-tree--diff-on-screen-p)))))
-
-(ert-deftest nitpick-test-tree-reveal-shows-the-section-and-puts-it-on-top ()
-  "Expanded first: magit draws a deleted file collapsed, and that is a file
-a review has to read."
-  (let ((shown nil))
-    (nitpick-test--with-windows (pane diff)
-      (with-current-buffer diff
-        (insert (make-string 400 ?\n)))
-      (set-window-buffer (selected-window) diff)
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "master")
-        (nitpick-test--with-stubs
-            ((nitpick--oref (nitpick-test--oref-stub))
-         (diffwalk--oref (nitpick-test--oref-stub))
-             (magit-section-show (lambda (section) (setq shown section)))
-             (nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (diffwalk-file-sections (lambda (&rest _) nil))
-             (diffwalk-node-sections
-              (lambda (&rest _)
-                (list (nitpick-test--section 'file "a.el" 120)))))
-          (let ((nitpick-tree-narrow nil))
-            (should (nitpick-tree--reveal '(:file "a.el" :status "M"))))
-          (should (equal (plist-get shown :value) "a.el"))
-          (should (= (with-current-buffer diff (point)) 120))
-          (should (= (window-start (get-buffer-window diff)) 120)))))))
-
-(ert-deftest nitpick-test-tree-reveal-keeps-the-point-unless-asked ()
-  "Following the point must not take it: the pane is still being navigated."
-  (nitpick-test--with-windows (pane diff)
-    (let ((pane-window (selected-window))
-          (diff-window (split-window)))
-      (set-window-buffer pane-window pane)
-      (set-window-buffer diff-window diff)
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "master")
-        (nitpick-test--with-stubs
-            ((nitpick--oref (nitpick-test--oref-stub))
-         (diffwalk--oref (nitpick-test--oref-stub))
-             (magit-section-show #'ignore)
-             (nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (diffwalk-file-sections (lambda (&rest _) nil))
-             (diffwalk-node-sections
-              (lambda (&rest _)
-                (list (nitpick-test--section 'file "a.el" 1 nil 1)))))
-          (nitpick-tree--reveal '(:file "a.el" :status "M"))
-          (should (eq (selected-window) pane-window))
-          (nitpick-tree--reveal '(:file "a.el" :status "M") :select)
-          (should (eq (selected-window) diff-window)))))))
-
-(ert-deftest nitpick-test-tree-reveal-says-so-when-the-diff-has-no-section ()
-  "Silence would read as a diff that has not moved."
-  (let ((said nil))
-    (nitpick-test--with-windows (pane diff)
-      (set-window-buffer (selected-window) diff)
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "master")
-        (nitpick-test--with-stubs
-            ((nitpick-tree--ensure-diff (lambda (&rest _) diff))
-             (diffwalk-file-sections (lambda (&rest _) nil))
-             (diffwalk-node-sections (lambda (&rest _) nil))
-             (message (lambda (fmt &rest args)
-                        (setq said (apply #'format fmt args)))))
-          (nitpick-tree--reveal '(:file "gone.el" :status "M"))
-          (should (string-match-p "gone.el" said)))))))
-
-(defun nitpick-test--reveal-span (sections node narrow)
-  "Reveal NODE over SECTIONS, narrowing when NARROW.
-Returns what the diff window then shows, as (POINT-MIN POINT-MAX POINT) in a
-buffer of 300 characters."
-  (let ((span nil))
-    (nitpick-test--with-windows (pane diff)
-      (with-current-buffer diff
-        (insert (make-string 300 ?x))
-        (setq-local magit-root-section
-                    (nitpick-test--section 'diffbuf nil 1 sections)))
-      (set-window-buffer (selected-window) diff)
-      (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "master")
-        (nitpick-test--with-stubs
-            ((nitpick--oref (nitpick-test--oref-stub))
-         (diffwalk--oref (nitpick-test--oref-stub))
-             (magit-section-show #'ignore)
-             (nitpick-tree--ensure-diff (lambda (&rest _) diff)))
-          (let ((nitpick-tree-narrow narrow))
-            (nitpick-tree--reveal node))))
-      (with-current-buffer diff
-        (setq span (list (point-min) (point-max) (point)))))
-    span))
-
-(defconst nitpick-test--spans
-  (list (nitpick-test--section 'file "src/a.el" 10 nil 100)
-        (nitpick-test--section 'file "src/b.el" 100 nil 200)
-        (nitpick-test--section 'file "docs/x.md" 200 nil 300))
-  "Three file sections of a 300-character diff, in the order git wrote them.")
-
-(ert-deftest nitpick-test-tree-reveal-narrows-a-directory-to-its-subtree ()
-  "The point of it: a file outside the subtree is not on screen to read."
-  (should (equal (nitpick-test--reveal-span
-                  nitpick-test--spans '(:dir t :path "/tmp/wt/src") t)
-                 '(10 200 10))))
-
-(ert-deftest nitpick-test-tree-reveal-narrows-a-file-to-its-own-diff ()
-  "A leaf narrows too: the diff of that file, not the range it sits in."
-  (should (equal (nitpick-test--reveal-span
-                  nitpick-test--spans '(:file "src/b.el" :status "M") t)
-                 '(100 200 100))))
-
-(ert-deftest nitpick-test-tree-reveal-keeps-the-whole-range-when-widened ()
-  "`N' off is the continuous diff: the file before and after a scroll away."
-  (should (equal (nitpick-test--reveal-span
-                  nitpick-test--spans '(:file "src/b.el" :status "M") nil)
-                 '(1 301 100))))
-
-(ert-deftest nitpick-test-tree-reveal-scrolls-to-a-subtree-git-split ()
-  "Emacs narrows to one region, and the hole would hide a file to read."
-  (should (equal (nitpick-test--reveal-span
-                  (list (nitpick-test--section 'file "src/a.el" 10 nil 100)
-                        (nitpick-test--section 'file "docs/x.md" 100 nil 200)
-                        (nitpick-test--section 'file "src/b.el" 200 nil 300))
-                  '(:dir t :path "/tmp/wt/src") t)
-                 '(1 301 10))))
-
-(ert-deftest nitpick-test-tree-widen-gives-the-whole-range-back ()
-  "What `N' and closing the pane do, so no narrowed diff is left behind."
-  (let ((buffer (generate-new-buffer " *nitpick-test-diff*")))
-    (unwind-protect
-        (let ((nitpick-tree--diff-buffer buffer))
-          (with-current-buffer buffer
-            (insert (make-string 300 ?x))
-            (narrow-to-region 10 20))
-          (nitpick-tree--widen)
-          (with-current-buffer buffer
-            (should (= (point-min) 1))
-            (should (= (point-max) 301))))
-      (kill-buffer buffer))))
-
-(ert-deftest nitpick-test-tree-toggle-narrow-widens-and-reveals-again ()
-  "Widened first: the node is revealed into a diff that holds its range."
-  (let ((revealed nil)
-        (buffer (generate-new-buffer " *nitpick-test-diff*")))
-    (unwind-protect
-        (let ((nitpick-tree--diff-buffer buffer)
-              (nitpick-tree-narrow t))
-          (with-current-buffer buffer
-            (insert (make-string 300 ?x))
-            (narrow-to-region 10 20))
-          (nitpick-test--with-stubs
-              ((nitpick-tree--follow
-                (lambda ()
-                  (setq revealed (with-current-buffer buffer
-                                   (list (point-min) (point-max)))))))
-            (nitpick-tree-toggle-narrow))
-          (should-not nitpick-tree-narrow)
-          (should (equal revealed '(1 301))))
-      (kill-buffer buffer))))
-
-(ert-deftest nitpick-test-tree-reveal-of-an-untracked-file-diffs-it-alone ()
-  "git holds no version of it, so it is in no range diff - show it anyway."
-  (let ((args nil))
-    (unwind-protect
-        (nitpick-test--with-windows (pane other)
-          (set-window-buffer (selected-window) other)
-          (with-current-buffer pane
-            (setq-local nitpick-tree--root "/tmp/wt"
-                        nitpick-tree--revision "master")
-            (nitpick-test--with-stubs
-                ((diffwalk-git-output
-                  (lambda (&rest called) (setq args called) "+added\n"))
-                 (nitpick-tree--ensure-diff
-                  (lambda (&rest _) (error "the range diff has no untracked file"))))
-              (should (nitpick-tree--reveal '(:file "new.el" :status "?")))
-              (should (equal args '("diff" "--no-index" "--"
-                                    "/dev/null" "new.el")))
-              (with-current-buffer nitpick-tree-untracked-buffer-name
-                (should (derived-mode-p 'diff-mode))
-                (should (equal default-directory "/tmp/wt"))
-                (should (string-match-p "added" (buffer-string)))))))
-      (let ((buffer (get-buffer nitpick-tree-untracked-buffer-name)))
-        (when buffer (kill-buffer buffer))))))
-
-(ert-deftest nitpick-test-tree-untracked-diff-says-an-empty-file-is-empty ()
-  "`--no-index' prints nothing at all for a file with no lines in it."
-  (unwind-protect
-      (nitpick-test--with-stubs
-          ((diffwalk-git-output (lambda (&rest _) "")))
-        (with-current-buffer (nitpick-tree--untracked-diff "new.el" "/tmp/wt")
-          (should (string-match-p "new.el is empty" (buffer-string)))))
-    (let ((buffer (get-buffer nitpick-tree-untracked-buffer-name)))
-      (when buffer (kill-buffer buffer)))))
-
-(ert-deftest nitpick-test-tree-follow-reveals-a-node-once ()
-  "Several commands run per keystroke, and one of them moved the point."
-  (let ((revealed nil))
-    (with-temp-buffer
-      (nitpick-test--with-stubs
-          ((nitpick-tree--node-at-point
-            (lambda () '(:file "a.el" :path "/tmp/wt/a.el")))
-           (nitpick-tree--reveal (lambda (node &optional _) (push node revealed))))
-        (nitpick-tree--follow)
-        (nitpick-tree--follow)
-        (should (= (length revealed) 1))))))
-
-(ert-deftest nitpick-test-tree-follow-reveals-the-next-node ()
-  (let ((nodes '((:file "a.el" :path "/tmp/wt/a.el")
-                 (:file "b.el" :path "/tmp/wt/b.el")))
-        (revealed nil))
-    (with-temp-buffer
-      (nitpick-test--with-stubs
-          ((nitpick-tree--node-at-point (lambda () (pop nodes)))
-           (nitpick-tree--reveal (lambda (node &optional _) (push node revealed))))
-        (nitpick-tree--follow)
-        (nitpick-tree--follow)
-        (should (= (length revealed) 2))))))
-
-(ert-deftest nitpick-test-tree-follow-obeys-its-option ()
-  "Off, the pane is a list of files again."
-  (let ((nitpick-tree-follow nil)
-        (revealed nil))
-    (with-temp-buffer
-      (nitpick-test--with-stubs
-          ((nitpick-tree--node-at-point (lambda () '(:file "a.el" :path "/a.el")))
-           (nitpick-tree--reveal (lambda (&rest _) (setq revealed t))))
-        (nitpick-tree--follow)
-        (should-not revealed)))))
-
-(ert-deftest nitpick-test-tree-follow-swallows-a-user-error ()
-  "It runs on every keystroke in the pane: a refusal must not break them all."
-  (with-temp-buffer
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el" :path "/a.el")))
-         (nitpick-tree--reveal (lambda (&rest _) (user-error "No diff"))))
-      (should-not (nitpick-tree--follow)))))
-
-(ert-deftest nitpick-test-tree-follow-lets-a-real-error-through ()
-  "Only a refusal is swallowed; a bug in the reveal is still a bug."
-  (with-temp-buffer
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el" :path "/a.el")))
-         (nitpick-tree--reveal (lambda (&rest _) (error "Boom"))))
-      (should-error (nitpick-tree--follow) :type 'error))))
-
-(defun nitpick-test--hidden-parent (&optional rest)
-  "Insert treemacs' invisible variadic parent, and REST after it."
-  (insert (propertize "Hidden node" :depth -1 'invisible t) (or rest ""))
-  (goto-char (point-min)))
-
-(ert-deftest nitpick-test-tree-skips-the-hidden-parent ()
-  "`gg' lands on it, drawn as the first node - and TAB there closes the pane."
-  (with-temp-buffer
-    (nitpick-test--hidden-parent "\n  a/b\n  c.el\n")
-    (nitpick-tree--skip-hidden-parent)
-    (should (= (line-number-at-pos) 2))))
-
-(ert-deftest nitpick-test-tree-stays-on-a-closed-panes-one-line ()
-  "The pane closed, that line is all there is: nothing else to stand on."
-  (with-temp-buffer
-    (nitpick-test--hidden-parent)
-    (nitpick-tree--skip-hidden-parent)
-    (should (= (point) (point-min)))))
-
-(ert-deftest nitpick-test-tree-leaves-a-point-on-a-real-node ()
-  "Only that one line is no place to be; every other point is the user's."
-  (with-temp-buffer
-    (insert "  a/b\n  c.el\n")
-    (goto-char (point-min))
-    (nitpick-tree--skip-hidden-parent)
-    (should (= (point) (point-min)))))
-
-(ert-deftest nitpick-test-tree-post-command-minds-the-point-first ()
-  "So the diff follows the node the point ends on, not the hidden parent."
-  (let ((followed nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--follow (lambda () (setq followed (line-number-at-pos)))))
-      (with-temp-buffer
-        (nitpick-test--hidden-parent "\n  a/b\n")
-        (nitpick-tree--post-command)
-        (should (= followed 2))))))
-
-(ert-deftest nitpick-test-tree-toggle-follow-reveals-what-it-skipped ()
-  "Turned on with the point already on a file, that file is what to show."
-  (let ((nitpick-tree-follow nil)
-        (revealed nil))
-    (with-temp-buffer
-      (nitpick-test--with-stubs
-          ((nitpick-tree--node-at-point (lambda () '(:file "a.el" :path "/a.el")))
-           (nitpick-tree--reveal (lambda (&rest _) (setq revealed t)))
-           (message #'ignore))
-        (nitpick-tree-toggle-follow)
-        (should nitpick-tree-follow)
-        (should revealed)
-        (nitpick-tree-toggle-follow)
-        (should-not nitpick-tree-follow)))))
-
-(ert-deftest nitpick-test-tree-visit-diff-hands-the-point-to-the-diff ()
-  "`d' is how a diff is asked for when nothing is following the point."
-  (let ((select 'unset))
-    (with-temp-buffer
-      (nitpick-test--with-stubs
-          ((nitpick-tree--node-at-point
-            (lambda () '(:file "a.el" :path "/tmp/wt/a.el")))
-           (nitpick-tree--reveal (lambda (_node &optional arg) (setq select arg))))
-        (nitpick-tree-visit-diff)
-        (should select)
-        ;; And is not revealed again by the hook on the way out.
-        (should (equal nitpick-tree--followed "/tmp/wt/a.el"))
-        (nitpick-tree-visit-diff :stay)
-        (should-not select)))))
-
-(ert-deftest nitpick-test-tree-ret-steps-into-the-diff-of-a-file ()
-  "The pane navigates; the diff is where a hunk is read and commented on."
-  (let ((stepped nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el")))
-         (nitpick-tree-visit-diff (lambda (&rest _) (setq stepped t)))
-         (nitpick-tree-visit (lambda (&rest _) (error "`o' opens the file"))))
-      (nitpick-tree-ret)
-      (should stepped))))
-
-(ert-deftest nitpick-test-tree-ret-folds-a-directory ()
-  "As everywhere in treemacs: RET on a directory is not a diff."
-  (let ((folded nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:dir t :name "src")))
-         (nitpick-tree-visit (lambda (&rest _) (setq folded t)))
-         (nitpick-tree-visit-diff (lambda (&rest _) (error "not a file"))))
-      (nitpick-tree-ret)
-      (should folded))))
-
-(ert-deftest nitpick-test-tree-pane-binds-d-to-the-diff ()
-  "`d' is diff in the pane, not `treemacs-delete-file'."
-  (should (eq (lookup-key nitpick-tree-mode-map "d") #'nitpick-tree-visit-diff)))
-
-(ert-deftest nitpick-test-tree-pane-refreshes-by-re-reading-the-diff ()
-  "`treemacs-refresh' would redraw the same nodes and claim success."
-  (should (eq (lookup-key nitpick-tree-mode-map "r") #'nitpick-tree-refresh))
-  (should (eq (lookup-key nitpick-tree-mode-map "g") #'nitpick-tree-refresh)))
-
-(ert-deftest nitpick-test-tree-pane-binds-o-to-the-file-itself ()
-  "treemacs' own `o' opens a node in a split, which a review has no use for."
-  (should (eq (lookup-key nitpick-tree-mode-map "o") #'nitpick-tree-visit)))
-
-(ert-deftest nitpick-test-tree-pane-binds-f-to-the-follow-toggle ()
-  (should (eq (lookup-key nitpick-tree-mode-map "f")
-              #'nitpick-tree-toggle-follow)))
-
-;;;; Changed-file tree: the pane's width
-
-(defmacro nitpick-test--with-pane-window (&rest body)
-  "Run BODY with the pane's buffer in a side window, as a review has it."
-  (declare (indent 0))
-  `(nitpick-test--with-windows ()
-     (let ((buffer (get-buffer-create nitpick-tree-buffer-name))
-           (nitpick-tree--width nil))
-       (unwind-protect
-           (let ((window (nitpick-tree--display buffer))) ,@body)
-         (kill-buffer buffer)))))
-
-(ert-deftest nitpick-test-tree-pane-binds-the-width-keys ()
-  "treemacs' own `<', `>' and `w' resize the file tree, not the pane."
-  (should (eq (lookup-key nitpick-tree-mode-map ">") #'nitpick-tree-increase-width))
-  (should (eq (lookup-key nitpick-tree-mode-map "<") #'nitpick-tree-decrease-width))
-  (should (eq (lookup-key nitpick-tree-mode-map "w") #'nitpick-tree-fit-width)))
-
-(ert-deftest nitpick-test-tree-pane-width-prefers-the-last-resize ()
-  "A width asked for by hand outranks both the option and treemacs'."
-  (let ((nitpick-tree-width 50))
-    (let ((nitpick-tree--width 62)) (should (= (nitpick-tree--wanted-width) 62)))
-    (let ((nitpick-tree--width nil)) (should (= (nitpick-tree--wanted-width) 50)))))
-
-(ert-deftest nitpick-test-tree-pane-resize-records-what-it-did ()
-  "Nothing records a resize for us, and the next display needs the number."
-  (nitpick-test--with-pane-window
-    (let ((before (window-total-width window)))
-      (nitpick-tree--resize -8)
-      (should (= (window-total-width window) (- before 8)))
-      (should (= nitpick-tree--width (- before 8))))))
-
-(ert-deftest nitpick-test-tree-pane-resize-beats-a-locked-width ()
-  "`treemacs-mode' locks the width on every render; a resize may not fail."
-  (nitpick-test--with-pane-window
-    (with-current-buffer buffer (setq window-size-fixed 'width))
-    (let ((before (window-total-width window)))
-      (nitpick-tree--resize -6)
-      (should (= (window-total-width window) (- before 6))))))
-
-(ert-deftest nitpick-test-tree-pane-keeps-its-width-when-re-displayed ()
-  "A refresh re-displays the pane, and a reused window is resized again."
-  (nitpick-test--with-pane-window
-    (nitpick-tree--resize -9)
-    (let ((resized (window-total-width window)))
-      (should (eq (nitpick-tree--display buffer) window))
-      (should (= (window-total-width window) resized)))))
-
-(ert-deftest nitpick-test-tree-pane-fit-width-takes-the-longest-line ()
-  "What `w' is for: a name and its counts that run past the pane's edge."
-  (nitpick-test--with-pane-window
-    (with-current-buffer buffer
-      (erase-buffer)
-      (insert "a short line\n" (make-string 24 ?x) "\n"))
-    (should (= (nitpick-tree--content-width window) 24))
-    (nitpick-tree-fit-width)
-    (should (= (window-body-width window) 25))))
-
-(ert-deftest nitpick-test-tree-pane-fit-width-stops-at-half-the-frame ()
-  "The diff beside it is the half being read; a long path cannot take it."
-  (nitpick-test--with-pane-window
-    (with-current-buffer buffer
-      (erase-buffer)
-      (insert (make-string 400 ?x) "\n"))
-    (nitpick-tree-fit-width)
-    (should (= (window-total-width window) (/ (frame-width) 2)))))
-
-(ert-deftest nitpick-test-tree-pane-resize-without-a-pane-is-an-error ()
-  "The commands are the pane's own; elsewhere they have nothing to resize."
-  (should-error (nitpick-tree--resize 5) :type 'user-error))
-
-(ert-deftest nitpick-test-tree-takes-the-frame-and-gives-it-back ()
-  "A review is a mode of its own; the layout it replaced is not lost."
-  (nitpick-test--with-windows (one two)
-    (let ((nitpick-tree--window-config nil))
-      (set-window-buffer (selected-window) one)
-      (set-window-buffer (split-window) two)
-      (nitpick-test--with-stubs ((nitpick-tree--window (lambda () nil)))
-        (nitpick-tree--take-frame))
-      (should (= (length (window-list)) 1))
-      (should nitpick-tree--window-config)
-      (nitpick-tree--give-frame-back)
-      (should (= (length (window-list)) 2))
-      (should-not nitpick-tree--window-config))))
-
-(ert-deftest nitpick-test-tree-takes-the-frame-once ()
-  "The layout to give back is the one from before the review, not its own."
-  (nitpick-test--with-windows (pane)
-    (let ((nitpick-tree--window-config 'saved))
-      (nitpick-test--with-stubs
-          ((nitpick-tree--window (lambda () (selected-window))))
-        (nitpick-tree--take-frame))
-      (should (eq nitpick-tree--window-config 'saved)))))
-
-(ert-deftest nitpick-test-tree-leaves-the-frame-alone-when-told-to ()
-  (nitpick-test--with-windows (one two)
-    (let ((nitpick-tree-full-frame nil)
-          (nitpick-tree--window-config nil))
-      (set-window-buffer (selected-window) one)
-      (set-window-buffer (split-window) two)
-      (nitpick-test--with-stubs ((nitpick-tree--window (lambda () nil)))
-        (nitpick-tree--take-frame))
-      (should (= (length (window-list)) 2))
-      (should-not nitpick-tree--window-config))))
-
-(ert-deftest nitpick-test-tree-close-keeps-the-diff-it-navigated ()
-  "Burying a review keeps both halves: putting it back re-reads this range."
-  (nitpick-test--with-windows (diff)
-    (let ((nitpick-tree--diff-buffer diff)
-          (nitpick-tree--window-config nil))
-      (nitpick-tree-close)
-      (should (eq nitpick-tree--diff-buffer diff))
-      (should (buffer-live-p diff)))))
 
 ;;;; Visiting the base's blob from a diff
 
@@ -2719,18 +2114,17 @@ the result by every line no parent is missing."
       (nitpick-visit-pick)
       (should (eq visited 'old)))))
 
-;;;; The pane's own half of the rule
-
-(ert-deftest nitpick-test-tree-node-side-is-the-one-the-file-is-in ()
-  (should (eq (nitpick-tree--node-side '(:file "a.el" :status "M")) 'new))
-  (should (eq (nitpick-tree--node-side '(:file "new.el" :status "A")) 'new))
-  (should (eq (nitpick-tree--node-side '(:file "u.el" :status "?")) 'new))
-  ;; A deleted file is in the base and nowhere else.
-  (should (eq (nitpick-tree--node-side '(:file "gone.el" :status "D")) 'old)))
+;;;; The review's own half of the visit rule
+;;
+;; Which node belongs to which side is diffwalk's, and tested there.  What a
+;; side names, and what opening it does, are the review's.
 
 (ert-deftest nitpick-test-tree-node-target-names-the-side ()
+  "Both revisions come off the source, which settled them when it was built."
   (with-temp-buffer
-    (setq-local nitpick-tree--revision "origin/master")
+    (setq-local diffwalk--source
+                (nitpick-test--review
+                 :sides (cons "origin/master" "{worktree}")))
     (should (equal (nitpick-tree--node-target '(:file "a.el") 'new)
                    '("{worktree}" "a.el")))
     (should (equal (nitpick-tree--node-target '(:file "a.el") 'old)
@@ -2744,13 +2138,12 @@ the result by every line no parent is missing."
   "The pane already holds the diff, so opening the base runs no second one -
 and it asks the same mapper the diff keys use, from the file's heading."
   (nitpick-test--with-windows (diff)
-    (let ((nitpick-tree--diff-buffer diff)
-          (asked nil)
+    (let ((asked nil)
           (where nil))
       (with-current-buffer diff (insert "diff\n"))
       (nitpick-test--with-stubs
           ((nitpick--oref (nitpick-test--oref-stub))
-         (diffwalk--oref (nitpick-test--oref-stub))
+           (diffwalk--oref (nitpick-test--oref-stub))
            (diffwalk-file-sections
             (lambda (&rest _)
               (list (nitpick-test--section 'file "a.el" 1))))
@@ -2759,7 +2152,8 @@ and it asks the same mapper the diff keys use, from the file's heading."
                                         where (current-buffer))
                                   7)))
         (with-temp-buffer
-          (setq-local nitpick-tree--root "/tmp/wt")
+          (setq-local diffwalk--source (nitpick-test--review)
+                      diffwalk--diff-buffer diff)
           (should (= (nitpick-tree--node-line '(:file "a.el") 'old) 7))
           (should (eq asked 'old))
           (should (eq where diff))
@@ -2768,135 +2162,127 @@ and it asks the same mapper the diff keys use, from the file's heading."
           (should (eq asked 'new)))))))
 
 (ert-deftest nitpick-test-tree-visit-reads-the-line-from-the-pane ()
-  "The revision, the root and the diff are pane locals, so the line has to be
-worked out before another buffer is switched to - which is where it lands."
+  "The root and the diff are the pane's, so the line has to be worked out
+before another buffer is switched to - which is where it lands."
   (nitpick-test--with-windows (pane file)
     (let ((asked-in nil))
       (set-window-buffer (selected-window) pane)
       (with-current-buffer file (insert "one\ntwo\nthree\nfour\n"))
       (with-current-buffer pane
-        (setq-local nitpick-tree--root "/tmp/wt"
-                    nitpick-tree--revision "master")
+        (setq-local diffwalk--source
+                    (nitpick-test--review
+                     :sides (cons "master" "{worktree}")))
         (nitpick-test--with-stubs
             ((nitpick-tree--node-line (lambda (&rest _)
                                         (setq asked-in (current-buffer))
                                         3))
              (nitpick--visit-exists-p (lambda (&rest _) t))
-             (nitpick--base-revision (lambda (rev) rev))
+             (diffwalk-visit-buffer (lambda (buffer)
+                                      (switch-to-buffer buffer)
+                                      buffer))
+             (nitpick-tree--suspend #'ignore)
              (magit-find-file-noselect (lambda (&rest _) file)))
           (nitpick-tree--visit-node '(:file "a.el" :status "D") 'old)
           (should (eq asked-in pane))
           (with-current-buffer file
             (should (= (line-number-at-pos) 3))))))))
 
-(ert-deftest nitpick-test-tree-visit-opens-the-nodes-own-side ()
+(ert-deftest nitpick-test-tree-visit-is-what-the-source-names ()
+  "`o' and `O' in the pane reach this file through the source's own slot."
   (let ((visited nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el" :status "M")))
-         (nitpick-tree--visit-node (lambda (_node side) (setq visited side))))
-      (nitpick-tree-visit)
-      (should (eq visited 'new))
-      (nitpick-tree-visit-other)
-      (should (eq visited 'old)))))
+    (with-temp-buffer
+      (setq-local diffwalk--source (nitpick-tree--patch-source
+                                    "/tmp/wt" '(:label "PR 1"
+                                                :sides ("a" . "b")
+                                                :diff ignore)))
+      (nitpick-test--with-stubs
+          ((diffwalk-node-at-point (lambda () '(:file "a.el" :status "M")))
+           (nitpick-tree--visit-node (lambda (_node side) (setq visited side))))
+        (diffwalk-visit)
+        (should (eq visited 'new))
+        (diffwalk-visit-other)
+        (should (eq visited 'old))))))
 
-(ert-deftest nitpick-test-tree-visit-of-a-deleted-node-opens-the-base ()
-  (let ((visited nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "gone.el" :status "D")))
-         (nitpick-tree--visit-node (lambda (_node side) (setq visited side))))
-      (nitpick-tree-visit)
-      (should (eq visited 'old))
-      (nitpick-tree-visit-other)
-      (should (eq visited 'new)))))
+(ert-deftest nitpick-test-tree-visit-checks-a-patch-out-first ()
+  "A review read from a patch has no files, so `o' fetches them."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :patch '(:label "PR 1"))
+      (let ((checked nil))
+        (with-current-buffer pane
+          (nitpick-test--with-stubs
+              ((nitpick-tree--check-out (lambda (node) (setq checked node)))
+               (nitpick-tree--visit-node
+                (lambda (&rest _) (error "should not be called"))))
+            (nitpick-tree--visit '(:file "a.el" :status "M") 'new)
+            (should (equal (plist-get checked :file) "a.el"))))))))
 
-(ert-deftest nitpick-test-tree-visit-still-folds-a-directory ()
-  "A directory has no version to open, so the key keeps its treemacs meaning."
-  (let ((folded nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:dir t :name "src")))
-         (treemacs-node-at-point (lambda () (point)))
-         (treemacs-expand-extension-node (lambda (&rest _) (setq folded 'open)))
-         (nitpick-tree--visit-node (lambda (&rest _) (error "nothing to open"))))
-      (with-temp-buffer
-        (insert "src")
-        (nitpick-tree-visit)
-        (should (eq folded 'open))))))
-
-(ert-deftest nitpick-test-tree-visit-other-ignores-a-directory ()
-  (nitpick-test--with-stubs
-      ((nitpick-tree--node-at-point (lambda () '(:dir t :name "src")))
-       (nitpick-tree--visit-node (lambda (&rest _) (error "nothing to open"))))
-    (should-not (nitpick-tree-visit-other))))
-
-(ert-deftest nitpick-test-tree-pane-binds-the-two-visit-keys ()
-  (should (eq (lookup-key nitpick-tree-mode-map "o") #'nitpick-tree-visit))
-  (should (eq (lookup-key nitpick-tree-mode-map "O")
-              #'nitpick-tree-visit-other)))
-
-(ert-deftest nitpick-test-tree-untracked-preview-opens-the-file-either-way ()
-  "git holds no other version of it, so both keys can only mean the file."
-  (should (eq (lookup-key nitpick-tree-untracked-mode-map (kbd "RET"))
-              #'nitpick-tree-untracked-visit))
-  (should (eq (lookup-key nitpick-tree-untracked-mode-map (kbd "S-<return>"))
-              #'nitpick-tree-untracked-visit))
-  (unwind-protect
-      (let ((opened nil))
-        (nitpick-test--with-stubs
-            ((diffwalk-git-output (lambda (&rest _) "+added\n"))
-             (find-file-noselect (lambda (f &rest _)
-                                   (setq opened f)
-                                   (current-buffer)))
-             (pop-to-buffer-same-window (lambda (buffer &rest _) buffer)))
-          (with-current-buffer (nitpick-tree--untracked-diff "new.el" "/tmp/wt")
-            (nitpick-tree-untracked-visit)
-            (should (equal opened "/tmp/wt/new.el")))))
-    (let ((buffer (get-buffer nitpick-tree-untracked-buffer-name)))
-      (when buffer (kill-buffer buffer)))))
+(ert-deftest nitpick-test-tree-visit-of-a-range-opens-blobs-instead ()
+  "Two revisions hold both sides already, so there is nothing to check out."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review
+                                     :patch '(:label "a..b")
+                                     :sides (cons "rev-a" "rev-b"))
+      (let ((visited nil))
+        (with-current-buffer pane
+          (nitpick-test--with-stubs
+              ((nitpick-tree--check-out
+                (lambda (&rest _) (error "should not be called")))
+               (nitpick-tree--visit-node (lambda (_node side) (setq visited side))))
+            (nitpick-tree--visit '(:file "a.el" :status "M") 'new)
+            (should (eq visited 'new))))))))
 
 ;;;; Reading the diff out of a patch
 
-(ert-deftest nitpick-test-patch-header-names-the-patch ()
-  "And does not say `vs': what the forge diffed it against is not here."
-  (let ((header (substring-no-properties
-                 (nitpick-tree--header nil '(2 3 1) '(:label "o/r#7")))))
-    (should (string-prefix-p " o/r#7" header))
-    (should-not (string-match-p " vs " header))
-    (should (string-match-p "2 files" header))))
+(ert-deftest nitpick-test-patch-source-is-labelled-by-the-patch ()
+  "And says nothing about a base: what the forge diffed it against is not here."
+  (let ((source (nitpick-tree--patch-source
+                 "/tmp/wt" '(:label "o/r#7" :diff ignore))))
+    (should (equal (diffwalk-source-label source) "o/r#7"))
+    (should-not (diffwalk-source-sides source))))
 
-(ert-deftest nitpick-test-patch-open-file-checks-out-first ()
+(ert-deftest nitpick-test-patch-visit-checks-out-first ()
   "A patch has no files: `o' is what asks for them."
-  (let ((asked nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--check-out (lambda (node) (setq asked node)))
-         (nitpick-tree--visit-node (lambda (&rest _) (error "Visited a patch"))))
-      (let ((nitpick-tree--patch '(:label "o/r#7")))
-        (nitpick-tree--open-file '(:file "a.el") 'new)
-        (should (equal asked '(:file "a.el")))))))
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :patch '(:label "o/r#7"))
+      (let ((asked nil))
+        (with-current-buffer pane
+          (nitpick-test--with-stubs
+              ((nitpick-tree--check-out (lambda (node) (setq asked node)))
+               (nitpick-tree--visit-node
+                (lambda (&rest _) (error "Visited a patch"))))
+            (nitpick-tree--visit '(:file "a.el") 'new)
+            (should (equal asked '(:file "a.el")))))))))
 
-(ert-deftest nitpick-test-patch-open-file-visits-a-checkout ()
+(ert-deftest nitpick-test-patch-visit-of-a-checkout-opens-the-file ()
   "With git as the source there is nothing to check out."
-  (let ((visited nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--visit-node (lambda (node side) (setq visited (list node side)))))
-      (let ((nitpick-tree--patch nil))
-        (nitpick-tree--open-file '(:file "a.el") 'old)
-        (should (equal visited '((:file "a.el") old)))))))
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :revision "HEAD")
+      (let ((visited nil))
+        (with-current-buffer pane
+          (nitpick-test--with-stubs
+              ((nitpick-tree--visit-node
+                (lambda (node side) (setq visited (list node side)))))
+            (nitpick-tree--visit '(:file "a.el") 'old)
+            (should (equal visited '((:file "a.el") old)))))))))
 
 (ert-deftest nitpick-test-patch-visit-pick-checks-out-too ()
   "Both sides arrive with the checkout, so there is nothing to pick from."
-  (let ((asked nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el")))
-         (nitpick-tree--check-out (lambda (node) (setq asked node)))
-         (completing-read (lambda (&rest _) (error "Asked which side"))))
-      (let ((nitpick-tree--patch '(:label "o/r#7")))
-        (nitpick-tree-visit-pick)
-        (should (equal asked '(:file "a.el")))))))
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review :patch '(:label "o/r#7"))
+      (let ((asked nil))
+        (with-current-buffer pane
+          (nitpick-test--with-stubs
+              ((diffwalk-node-at-point (lambda () '(:file "a.el")))
+               (nitpick-tree--check-out (lambda (node) (setq asked node)))
+               (completing-read (lambda (&rest _) (error "Asked which side"))))
+            (nitpick-tree-visit-pick)
+            (should (equal asked '(:file "a.el")))))))))
 
 (ert-deftest nitpick-test-range-target-names-both-revisions ()
-  "Neither side is the worktree: the pane compares two revisions."
+  "Neither side is the worktree: the review compares two revisions."
   (with-temp-buffer
-    (setq-local nitpick-tree--patch '(:label "a..b" :sides ("rev-a" . "rev-b")))
+    (setq-local diffwalk--source
+                (nitpick-test--review :sides (cons "rev-a" "rev-b")))
     (should (equal (nitpick-tree--node-target '(:file "a.el") 'new)
                    '("rev-b" "a.el")))
     (should (equal (nitpick-tree--node-target '(:file "a.el") 'old)
@@ -2906,46 +2292,43 @@ worked out before another buffer is switched to - which is where it lands."
                     '(:file "new.el" :from "old.el") 'old)
                    '("rev-a" "old.el")))))
 
-(ert-deftest nitpick-test-range-opens-blobs-rather-than-checking-out ()
-  "git holds both sides already, so there is nothing to fetch."
-  (let ((visited nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--visit-node (lambda (node side) (setq visited (list node side))))
-         (nitpick-tree--check-out (lambda (&rest _) (error "Checked a range out"))))
-      (let ((nitpick-tree--patch '(:label "a..b" :sides ("rev-a" . "rev-b"))))
-        (nitpick-tree--open-file '(:file "a.el") 'new)
-        (should (equal visited '((:file "a.el") new)))))))
-
 (ert-deftest nitpick-test-range-visit-pick-offers-the-two-revisions ()
-  "Not `worktree' and `base': the pane has neither."
-  (let ((offered nil))
-    (nitpick-test--with-stubs
-        ((nitpick-tree--node-at-point (lambda () '(:file "a.el")))
-         (nitpick--visit-exists-p (lambda (&rest _) t))
-         (nitpick-tree--visit-node #'ignore)
-         (completing-read (lambda (_prompt candidates &rest _)
-                            (setq offered (mapcar #'car candidates))
-                            "rev-a")))
-      (let ((nitpick-tree--patch '(:label "a..b" :sides ("rev-a" . "rev-b"))))
-        (with-temp-buffer
-          (setq-local nitpick-tree--root "/tmp/wt")
-          (nitpick-tree-visit-pick)
-          (should (equal offered '("rev-b" "rev-a"))))))))
+  "Not `worktree' and `base': the review has neither."
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review pane (nitpick-test--review
+                                     :patch '(:label "a..b")
+                                     :sides (cons "rev-a" "rev-b"))
+      (let ((offered nil))
+        (with-current-buffer pane
+          (setq-local diffwalk--source
+                      (nitpick-test--review :sides (cons "rev-a" "rev-b")))
+          (nitpick-test--with-stubs
+              ((diffwalk-node-at-point (lambda () '(:file "a.el")))
+               (nitpick--visit-exists-p (lambda (&rest _) t))
+               (nitpick-tree--visit-node #'ignore)
+               (completing-read (lambda (_prompt candidates &rest _)
+                                  (setq offered (mapcar #'car candidates))
+                                  "rev-a")))
+            (nitpick-tree-visit-pick)
+            (should (equal offered '("rev-b" "rev-a")))))))))
 
 (ert-deftest nitpick-test-range-source-carries-the-sides-and-the-diff ()
-  "What the pane drives a range with: a label, the two sides, one diff."
+  "What a range is driven with: a label, the two sides, one diff, no checkout."
   (let ((asked nil))
     (nitpick-test--with-stubs
-        ((nitpick-tree--range-diff (lambda (root range)
-                                     (setq asked (list root range))
-                                     'buffer)))
+        ((magit-diff-arguments (lambda (&rest _) '(("--stat") ("stale.el"))))
+         (magit-diff-range (lambda (range args files)
+                             (setq asked (list range args files))
+                             'buffer)))
       (let ((source (nitpick-tree--range-source
                      "/tmp/wt" "a...b" '("base" . "b"))))
         (should (equal (plist-get source :label) "a...b"))
         (should (equal (plist-get source :sides) '("base" . "b")))
         (should-not (plist-get source :check-out))
         (should (eq (funcall (plist-get source :diff)) 'buffer))
-        (should (equal asked '("/tmp/wt" "a...b")))))))
+        ;; The range as written, so git resolves `...' itself - and no
+        ;; pathspec, which magit would otherwise answer with.
+        (should (equal asked '("a...b" ("--stat") nil)))))))
 
 (ert-deftest nitpick-test-range-command-opens-the-pane-on-a-range ()
   "A three-dot range keeps its own spelling; the sides are resolved once."
@@ -2972,76 +2355,43 @@ worked out before another buffer is switched to - which is where it lands."
       (should (equal opened '("/tmp/wt" "origin/master" nil))))))
 
 (ert-deftest nitpick-test-patch-check-out-runs-what-the-patch-carries ()
-  "The patch owns how it is materialised; the pane only asks."
-  (let ((callback nil))
-    (let ((nitpick-tree--patch
-           (list :check-out (lambda (file cb)
-                              (should (equal file "dir/a.el"))
-                              (setq callback cb)))))
-      (nitpick-tree--check-out '(:file "dir/a.el"))
-      (should (functionp callback))
-      (nitpick-test--with-stubs
-          ((nitpick-tree--adopt (lambda (root file) (list root file))))
-        (should (equal (funcall callback "/tmp/wt") '("/tmp/wt" "dir/a.el")))))))
+  "The patch owns how it is materialised; the review only asks."
+  (nitpick-test--with-windows (pane)
+    (let ((callback nil))
+      (nitpick-test--with-review
+          pane (nitpick-test--review
+                :patch (list :check-out (lambda (file cb)
+                                          (should (equal file "dir/a.el"))
+                                          (setq callback cb))))
+        (with-current-buffer pane
+          (nitpick-tree--check-out '(:file "dir/a.el")))
+        (should (functionp callback))
+        (nitpick-test--with-stubs
+            ((nitpick-tree--adopt (lambda (root file) (list root file))))
+          (should (equal (funcall callback "/tmp/wt")
+                         '("/tmp/wt" "dir/a.el"))))))))
 
 (ert-deftest nitpick-test-patch-check-out-needs-a-file ()
   "A directory, or the space between nodes, is not something to check out for."
-  (let ((nitpick-tree--patch (list :check-out (lambda (&rest _) nil))))
-    (should-error (nitpick-tree--check-out nil) :type 'user-error)))
-
-(ert-deftest nitpick-test-patch-goto-file-finds-the-pane-line ()
-  "The pane is drawn expanded, so the line for a file is there to be found."
-  (nitpick-test--with-stubs
-      ((treemacs-node-at-point (lambda () (point))))
-    (with-temp-buffer
-      (insert (propertize "a.el\n" :nitpick-node '(:file "a.el")))
-      (insert (propertize "b.el\n" :nitpick-node '(:file "dir/b.el")))
-      (should (nitpick-tree--goto-file "dir/b.el"))
-      (should (equal (line-number-at-pos) 2))
-      (should-not (nitpick-tree--goto-file "nowhere.el")))))
-
-(ert-deftest nitpick-test-tree-goto-node-skips-the-line-above-the-first ()
-  "treemacs owns the top line, and the diff cannot follow a point with no node."
-  (nitpick-test--with-stubs
-      ((treemacs-node-at-point (lambda () (point))))
-    (with-temp-buffer
-      (insert "\n" (propertize "a.el\n" :nitpick-node '(:file "a.el")))
-      (goto-char (point-min))
-      (nitpick-tree--goto-node)
-      (should (equal (line-number-at-pos) 2)))))
-
-(ert-deftest nitpick-test-tree-goto-node-stays-where-a-node-is ()
-  "A refresh puts the point back on the line being read; it must stay there."
-  (nitpick-test--with-stubs
-      ((treemacs-node-at-point (lambda () (point))))
-    (with-temp-buffer
-      (insert (propertize "a.el\n" :nitpick-node '(:file "a.el"))
-              (propertize "b.el\n" :nitpick-node '(:file "b.el")))
-      (goto-char (point-min))
-      (forward-line 1)
-      (nitpick-tree--goto-node)
-      (should (equal (line-number-at-pos) 2)))))
+  (nitpick-test--with-windows (pane)
+    (nitpick-test--with-review
+        pane (nitpick-test--review :patch (list :check-out (lambda (&rest _) nil)))
+      (with-current-buffer pane
+        (should-error (nitpick-tree--check-out nil) :type 'user-error)))))
 
 (ert-deftest nitpick-test-patch-adopt-re-reads-from-git ()
-  "The worktree is a checkout like any other, so the pane it gets is git's."
-  (let ((opened nil)
-        (visited nil))
-    (nitpick-test--with-stubs
-        ((nitpick-diff-hl--suggested-base (lambda (_root) "origin/master"))
-         (nitpick-tree--open (lambda (&rest args) (setq opened args)))
-         (nitpick-tree--goto-file (lambda (_file) t))
-         (nitpick-tree-visit (lambda (&rest _) (setq visited t))))
-      (let ((pane (get-buffer-create nitpick-tree-buffer-name))
-            (nitpick-tree--diff-buffer (current-buffer)))
-        (unwind-protect
-            (progn
-              (nitpick-tree--adopt "/tmp/wt" "a.el")
-              (should (equal opened '("/tmp/wt" "origin/master")))
-              (should visited)
-              ;; The patch's diff is not the checkout's: the next reveal
-              ;; reads one.
-              (should-not nitpick-tree--diff-buffer))
-          (kill-buffer pane))))))
+  "The worktree is a checkout like any other, so the review it gets is git's."
+  (nitpick-test--with-windows (pane)
+    (let ((opened nil)
+          (visited nil))
+      (nitpick-test--with-stubs
+          ((nitpick-diff-hl--suggested-base (lambda (_root) "origin/master"))
+           (nitpick-tree--open (lambda (&rest args) (setq opened args) pane))
+           (diffwalk-goto-file (lambda (_file) t))
+           (diffwalk-visit (lambda (&rest _) (setq visited t))))
+        (nitpick-tree--adopt "/tmp/wt" "a.el")
+        (should (equal opened '("/tmp/wt" "origin/master")))
+        (should visited)))))
 
 ;;;; A patch Emacs is handed
 
