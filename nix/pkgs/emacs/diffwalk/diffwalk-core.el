@@ -36,6 +36,8 @@
 (declare-function magit-diff-range "magit-diff" (rev-or-range &optional args files))
 (declare-function magit-diff-arguments "magit-diff" (&optional mode))
 (defvar magit-root-section)
+(defvar magit-display-buffer-function)
+(defvar magit-display-buffer-noselect)
 
 ;;;; Options
 
@@ -600,18 +602,17 @@ relative to.
 
 SIDES is the (OLD . NEW) revisions compared, or nil when they cannot be known -
 a patch does not say what it was taken against.  OWN is whether the diff buffer
-is the source's to narrow and kill, which a borrowed one is not.  CHECK-OUT is
-called with a file and a callback to put that file on disk, or nil when no
-version of it can be.  VISIT opens one side of a line, or nil for the caller's
-own default."
-  entries diff label root sides own check-out visit)
+is the source's to narrow and kill, which a borrowed one is not.  VISIT is
+called with a node, the side to open and the prefix argument the key carried,
+or nil for the pane's own default - a source whose files have to be fetched
+before any of them can be opened says so there."
+  entries diff label root sides own visit)
 
-(cl-defun diffwalk-make-source (&key entries diff label root
-                                     sides own check-out visit)
+(cl-defun diffwalk-make-source (&key entries diff label root sides own visit)
   "Return a `diffwalk-source' of ENTRIES, DIFF, LABEL and ROOT.
-SIDES, OWN, CHECK-OUT and VISIT are the optional answers.  The four required
-ones are checked here, so a source that forgets one fails where it is built
-rather than where the pane reads it."
+SIDES, OWN and VISIT are the optional answers.  The four required ones are
+checked here, so a source that forgets one fails where it is built rather
+than where the pane reads it."
   (unless (functionp entries)
     (error "A diffwalk source needs an `entries' function"))
   (unless (functionp diff)
@@ -621,7 +622,7 @@ rather than where the pane reads it."
   (unless (stringp root)
     (error "A diffwalk source needs a `root' directory"))
   (diffwalk--source-create :entries entries :diff diff :label label :root root
-                    :sides sides :own own :check-out check-out :visit visit))
+                           :sides sides :own own :visit visit))
 
 (defun diffwalk-source-files (source)
   "Return SOURCE's file plists."
@@ -640,6 +641,27 @@ totals are counted over."
 
 ;;;;; A revision against the worktree
 
+(defun diffwalk-no-window (buffer)
+  "Put BUFFER in no window at all, and return nil.
+Magit's display function while a diff is being read rather than shown.  Nil
+is safe to return: magit only selects the window it gets back, and it is
+asked not to select."
+  (display-buffer buffer '(display-buffer-no-window (allow-no-window . t))))
+
+(defun diffwalk-revision-diff (root revision)
+  "Read ROOT's whole diff against REVISION into a magit buffer, and return it.
+The range, not a file of it: a node is revealed by scrolling to its section,
+so there is one `git diff' per tree rather than one per keystroke.  No
+pathspec, which magit would otherwise answer with - its last diff's.
+
+Read, not placed: where the diff goes is the pane's business, and magit would
+take the frame or split the window the tree is about to claim."
+  (let ((default-directory root)
+        (magit-display-buffer-function #'diffwalk-no-window)
+        (magit-display-buffer-noselect t))
+    (or (magit-diff-range revision (car (magit-diff-arguments)) nil)
+        (error "Magit returned no diff buffer for %s" revision))))
+
 (defun diffwalk-revision-source (root revision &optional untracked)
   "Return the source comparing REVISION with ROOT's worktree.
 REVISION is handed to git as given: a caller resolving a merge base resolves
@@ -649,12 +671,7 @@ it first.  With UNTRACKED the files git has no version of are listed too."
    :root root
    :own t
    :entries (lambda () (diffwalk-changes root revision untracked))
-   ;; No pathspec: one diff of the whole range, and magit would otherwise
-   ;; answer with the pathspec of the last diff read.
-   :diff (lambda ()
-           (let ((default-directory root))
-             (or (magit-diff-range revision (car (magit-diff-arguments)) nil)
-                 (error "Magit returned no diff buffer for %s" revision))))))
+   :diff (lambda () (diffwalk-revision-diff root revision))))
 
 ;;;;; A magit buffer already open
 

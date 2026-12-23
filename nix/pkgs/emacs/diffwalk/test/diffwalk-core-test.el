@@ -594,14 +594,13 @@ built by `diffwalk-test--section' carry."
       (should-error (apply #'diffwalk-make-source args)))))
 
 (ert-deftest diffwalk-test-source-keeps-its-optional-answers ()
-  "Sides, ownership, check-out and visit are read back as given."
-  (let* ((check (lambda (&rest _) nil))
+  "Sides, ownership and visit are read back as given."
+  (let* ((visit (lambda (&rest _) nil))
          (source (diffwalk-test--source :sides '("a" . "b") :own t
-                                        :check-out check)))
+                                        :visit visit)))
     (should (equal (diffwalk-source-sides source) '("a" . "b")))
     (should (diffwalk-source-own source))
-    (should (eq (diffwalk-source-check-out source) check))
-    (should-not (diffwalk-source-visit source))))
+    (should (eq (diffwalk-source-visit source) visit))))
 
 (ert-deftest diffwalk-test-source-files-are-asked-for-not-stored ()
   "The files are read when they are wanted, so a refresh re-reads them."

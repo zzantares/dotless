@@ -63,7 +63,7 @@
   (let ((source (diffwalk-patch-source "diff --git a/a.el b/a.el\n"
                                        "p.diff" "/tmp/wt")))
     (should-not (diffwalk-source-sides source))
-    (should-not (diffwalk-source-check-out source))
+    (should-not (diffwalk-source-visit source))
     ;; the washed buffer is the source's own: it made it
     (should (diffwalk-source-own source))
     (should (equal (diffwalk-source-root source) "/tmp/wt"))
