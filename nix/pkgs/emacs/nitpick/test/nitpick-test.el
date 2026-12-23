@@ -880,7 +880,7 @@ concurrent updates overwrite each other's results."
 
 (ert-deftest nitpick-test-entry-points-are-commands ()
   (dolist (cmd '(nitpick-comment nitpick-list nitpick-submit
-                 nitpick-refresh nitpick-cancel))
+                 nitpick-refresh nitpick-cancel nitpick-browse))
     (should (commandp cmd))))
 
 (ert-deftest nitpick-test-prefix-map-is-bound ()
@@ -893,7 +893,8 @@ concurrent updates overwrite each other's results."
   (should (eq (lookup-key nitpick-prefix-map "t") #'nitpick-tree))
   (should (eq (lookup-key nitpick-prefix-map "p") #'nitpick-pr))
   (should (eq (lookup-key nitpick-prefix-map "r") #'nitpick-tree-range))
-  (should (eq (lookup-key nitpick-prefix-map "d") #'nitpick-diff-buffer-file)))
+  (should (eq (lookup-key nitpick-prefix-map "d") #'nitpick-diff-buffer-file))
+  (should (eq (lookup-key nitpick-prefix-map "o") #'nitpick-browse)))
 
 ;;;; Default bindings
 
@@ -3794,7 +3795,10 @@ has to keep working."
     ;; abandoned, so the saving is ours to do on the finishing path alone
     (should (eq (plist-get (nthcdr 5 entry) :no-save) t))
     (should (eq (plist-get (nthcdr 5 entry) :before-finalize)
-                #'nitpick-org--finalize))))
+                #'nitpick-org--finalize))
+    ;; and the selection the comment was drafted on is dropped on both paths
+    (should (eq (plist-get (nthcdr 5 entry) :after-finalize)
+                #'nitpick-org--release-region))))
 
 (defmacro nitpick-test--capturing (&rest body)
   "Run BODY with a real worktree and review tree, `dir' and `doc' bound.
@@ -3851,6 +3855,54 @@ behind."
       (should-not (string-match-p "abandoned" (buffer-string)))
       (should (= 1 (count-matches "^#\\+NITPICK_PR:" (point-min) (point-max)))))))
 
+(defun nitpick-test--capture-region (src text &optional abort)
+  "Capture TEXT against a region over the first two lines of SRC.
+Leaves point in the source buffer, so the caller can ask what became of the
+selection the comment was drafted on."
+  (find-file src)
+  (goto-char (point-min))
+  ;; Batch Emacs leaves the mark inert, and the capture reads the region
+  ;; through `use-region-p' like any interactive caller would.
+  (let ((transient-mark-mode t))
+    (push-mark (point) t t)
+    (forward-line 2)
+    (should (use-region-p))
+    (let ((org-capture-entry (nitpick-org-capture-entry)))
+      (org-capture))
+    (insert text)
+    (if abort (org-capture-kill) (org-capture-finalize))))
+
+(ert-deftest nitpick-test-org-filing-a-comment-drops-the-selection ()
+  "The anchor is in the document; a live region is only the next key's problem."
+  (nitpick-test--capturing
+    (nitpick-test--capture-region src "on both lines")
+    (with-current-buffer (find-buffer-visiting src)
+      (should-not mark-active))))
+
+(ert-deftest nitpick-test-org-abandoning-a-comment-drops-the-selection ()
+  "`C-c C-k' must leave no more of a selection behind than `C-c C-c' does."
+  (nitpick-test--capturing
+    (nitpick-test--capture-region src "abandoned" t)
+    (with-current-buffer (find-buffer-visiting src)
+      (should-not mark-active))))
+
+(ert-deftest nitpick-test-org-release-region-tolerates-a-dead-buffer ()
+  "The buffer a comment was drafted in can be gone by the time this runs."
+  (let ((org-capture-plist (list :nitpick-source (generate-new-buffer " dead"))))
+    (kill-buffer (plist-get org-capture-plist :nitpick-source))
+    (should-not (nitpick-org--release-region))))
+
+(ert-deftest nitpick-test-org-release-region-exits-evil-visual-state ()
+  "Evil owns the region while visual state is on, so the state has to go too."
+  (let (exited)
+    (nitpick-test--with-stubs
+        ((evil-visual-state-p (lambda (&rest _) t))
+         (evil-exit-visual-state (lambda (&rest _) (setq exited t))))
+      (with-temp-buffer
+        (let ((org-capture-plist (list :nitpick-source (current-buffer))))
+          (nitpick-org--release-region)
+          (should exited))))))
+
 (ert-deftest nitpick-test-org-files-a-comment-with-its-anchor-and-its-lines ()
   "The whole path, through `org-capture' itself rather than around it."
   (nitpick-test--capturing
@@ -3874,6 +3926,71 @@ behind."
                            :key #'car :test #'equal)))
     ;; the user's own templates survive, and keep their place
     (should (equal (car (car org-capture-templates)) "t"))))
+
+;;;; Opening the pull request
+
+(ert-deftest nitpick-test-org-document-url-is-the-one-it-was-written-with ()
+  (nitpick-test--in-review
+    (should (equal (nitpick-org-document-url)
+                   "https://git.gutimore.net/gutimore/dotless/pulls/99"))))
+
+(ert-deftest nitpick-test-org-document-url-rebuilds-an-older-documents ()
+  "A document that predates the URL keyword still names its pull request."
+  (with-temp-buffer
+    (insert (string-replace
+             "#+NITPICK_URL: https://git.gutimore.net/gutimore/dotless/pulls/99\n"
+             "" nitpick-test--review-doc))
+    (org-mode)
+    (should (equal (nitpick-org-document-url)
+                   "https://git.gutimore.net/gutimore/dotless/pulls/99"))))
+
+(ert-deftest nitpick-test-org-document-url-of-anything-else-is-nothing ()
+  "So the command falls through to the repository at point, rather than here."
+  (with-temp-buffer
+    (insert "not a review\n")
+    (should-not (nitpick-org-document-url))
+    (org-mode)
+    (should-not (nitpick-org-document-url))))
+
+(ert-deftest nitpick-test-org-browse-opens-the-documents-pull-request ()
+  (let (opened)
+    (nitpick-test--with-stubs
+        ((browse-url (lambda (url &rest _) (setq opened url)))
+         (nitpick-org-pr-context (lambda (&rest _) (error "the document answers"))))
+      (nitpick-test--in-review
+        (nitpick-org-browse)
+        (should (equal opened
+                       "https://git.gutimore.net/gutimore/dotless/pulls/99"))))))
+
+(ert-deftest nitpick-test-org-browse-outside-a-document-asks-the-repository ()
+  "Pressed over a diff or a worktree, it opens what a comment would file against."
+  (let (opened)
+    (nitpick-test--with-stubs
+        ((browse-url (lambda (url &rest _) (setq opened url)))
+         (nitpick-org-pr-context
+          (lambda (&rest _) '((host . "github.com") (repo . "o/r") (number . 7)))))
+      (with-temp-buffer
+        (nitpick-org-browse)
+        (should (equal opened "https://github.com/o/r/pull/7"))))))
+
+(ert-deftest nitpick-test-org-browse-refuses-a-host-it-knows-no-url-for ()
+  "Better than opening a guessed path that 404s."
+  (nitpick-test--with-stubs
+      ((browse-url (lambda (&rest _) (error "nothing to open")))
+       (nitpick-org-pr-context
+        (lambda (&rest _) '((host . "git.example") (repo . "o/r") (number . 7)))))
+    (with-temp-buffer
+      (should-error (nitpick-org-browse) :type 'user-error))))
+
+(ert-deftest nitpick-test-browse-routes-to-the-org-document ()
+  "The verb is destination-blind: a pull request is read in a browser either way."
+  (let (called)
+    (nitpick-test--with-stubs
+        ((nitpick-org-browse (lambda (&rest _) (setq called t))))
+      (dolist (nitpick-draft-destination '(org github))
+        (setq called nil)
+        (nitpick-browse)
+        (should called)))))
 
 (ert-deftest nitpick-test-org-capture-target-needs-a-pull-request ()
   "Picked from the menu outside a review, it must say so, not file a stray."
@@ -4308,6 +4425,35 @@ it."
       (let ((submitted (re-search-forward "^#\\+NITPICK_SUBMITTED:" nil t)))
         (goto-char (point-min))
         (should (< submitted (re-search-forward "^\\* " nil t)))))))
+
+(ert-deftest nitpick-test-export-says-what-the-forge-now-shows ()
+  "The question after a submit is whether anything is left to do."
+  (let ((review '((repo . "o/r") (pr . "7") (verdict . "APPROVE"))))
+    (should (string-prefix-p "Done - o/r#7 is now approved: https://example/r/1"
+                             (nitpick-export--published-message
+                              review "https://example/r/1"))))
+  (should (string-prefix-p
+           "Done - o/r#7 now has changes requested"
+           (nitpick-export--published-message
+            '((repo . "o/r") (pr . "7") (verdict . "REQUEST_CHANGES")) nil)))
+  (should (string-prefix-p
+           "Done - your comments are now on o/r#7"
+           (nitpick-export--published-message
+            '((repo . "o/r") (pr . "7") (verdict . "COMMENT")) nil))))
+
+(ert-deftest nitpick-test-export-names-the-key-that-opens-the-pull-request ()
+  "What a submit says is the only place the browse key is advertised."
+  (let (said)
+    (nitpick-test--publishing
+      (nitpick-test--with-stubs
+          ((message (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+        (nitpick-export-submit-approve)))
+    (should (string-match-p "is now approved: https://example/r/1" said))
+    ;; read from the binding, so a moved prefix still prints the truth
+    (should (string-match-p
+             (regexp-quote (substitute-command-keys "\\[nitpick-browse]"))
+             said))
+    (should (string-suffix-p "opens it in the browser" said))))
 
 (ert-deftest nitpick-test-export-submit-sends-nothing-asynchronously ()
   (nitpick-test--in-review

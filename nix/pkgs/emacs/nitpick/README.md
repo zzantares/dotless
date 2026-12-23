@@ -26,12 +26,14 @@ to, so switching the default takes nothing away.
 | --- | --- |
 | `nitpick-comment` | Draft a comment on the line, region, or diff hunk at point |
 | `nitpick-list` | Show the drafts so far - the Org document, or the pending review's |
+| `nitpick-browse` | Open this pull request's page in a browser |
 | `nitpick-submit` | Publish the drafts with COMMENT / APPROVE / REQUEST_CHANGES |
 | `nitpick-refresh` | Resync the worktree to the PR head after the author pushes |
 | `nitpick-rebase` | Re-anchor the Org review on that head - the document's half of it |
 | `nitpick-rebase-file` | The same, by path, for a caller outside Emacs (`nitpick --rebase`) |
 | `nitpick-org-comment` | Draft into the Org review document, whatever the destination |
 | `nitpick-org-visit` | Open this pull request's Org review document |
+| `nitpick-org-browse` | Open the pull request the document, or the repository, names |
 | `nitpick-export-preview` | Show what posting the review document would send (`C-c C-e n p`) |
 | `nitpick-export-submit` | Publish the review document as a comment (`C-c C-e n s`) |
 | `nitpick-export-submit-approve` | Publish it as an approval, comments and all (`C-c C-e n a`) |
@@ -62,7 +64,7 @@ to, so switching the default takes nothing away.
 ## Binding
 
 `nitpick-mode` is the default bindings, opt-in: it puts `nitpick-prefix-map`
-(`c`, `l`, `s`, `f`, `b`, `H`, `t`, `p`, `r`, `d`) on `nitpick-keymap-prefix`,
+(`c`, `l`, `s`, `f`, `b`, `H`, `t`, `p`, `r`, `d`, `o`) on `nitpick-keymap-prefix`,
 which defaults to `C-c v`. So `C-c v c` comments, `C-c v l` opens it. Enable
 `nitpick-forge-mode` as well to route Forge's approve / request-changes through
 the batch submitter.
@@ -149,6 +151,10 @@ beside everything else and `C-c C-c`, `C-c C-k` and refiling behave as they do
 anywhere. Two keys reach the same template: the capture menu, and
 `nitpick-comment`, which binds `org-capture-entry` so no menu appears.
 
+Either key drops the selection the comment was drafted on once the capture is
+over, filed or abandoned: the anchor is in the document by then, and a live
+region is only the next key's problem. Evil's visual state goes with it.
+
 A comment is one entry:
 
 ```org
@@ -234,6 +240,20 @@ whose comments block nothing is `a`, and the comments ride along with the
 approval - a forge takes the verdict and the whole batch of threads in one
 request. `#+NITPICK_SUBMITTED:` records which key sent it, and is what refuses
 a second posting.
+
+Once it is posted, the message says what the forge now shows - `o` is the key
+it names, and opens the pull request in a browser so you can see that for
+yourself:
+
+```
+Done - gutimore/dotless#99 is now approved: https://git.gutimore.net/gutimore/dotless/pulls/99. C-c v o opens it in the browser
+```
+
+`nitpick-browse` reads `#+NITPICK_URL:` from the document - or rebuilds it from
+the host, repository and number an older document carries - and falls back to
+the pull request of the repository at point, so the same key works from a
+worktree or a diff. A host absent from `nitpick-forge-pr-url-formats` has no
+URL to open, and the key says so rather than guessing a path that 404s.
 
 What the preview shows is the document read back: the pull request the keywords
 name, the summary body, and one block per comment with its anchor and its

@@ -43,6 +43,8 @@
 (declare-function nitpick-forge-find-pr "nitpick-forge" (host repo branch))
 (declare-function nitpick-forge-driver "nitpick-forge" (host))
 (declare-function nitpick-forge-pr-url "nitpick-forge" (host repo number))
+(declare-function evil-visual-state-p "evil-states" (&optional state))
+(declare-function evil-exit-visual-state "evil-states" (&optional buffer message))
 
 (defgroup nitpick-org nil
   "Pull request reviews kept as Org documents."
@@ -339,7 +341,8 @@ It is stashed on the capture plist for `nitpick-org-capture-target' to reuse."
                      (and (use-region-p) (cons (region-beginning) (region-end)))))
          (target (nitpick--comment-target (car-safe bounds) (cdr-safe bounds)))
          (ctx (nitpick-org-pr-context (alist-get 'root target))))
-    (org-capture-put :nitpick-target target :nitpick-pr ctx)
+    (org-capture-put :nitpick-target target :nitpick-pr ctx
+                     :nitpick-source (current-buffer))
     (nitpick-org--entry target ctx)))
 
 (defun nitpick-org-capture-target ()
@@ -366,6 +369,20 @@ in the target function would therefore leave a review file behind for every
   (nitpick-org--ensure-preamble (org-capture-get :nitpick-pr))
   (save-buffer))
 
+(defun nitpick-org--release-region ()
+  "Drop the selection the comment was drafted on, once the capture is over.
+The anchor is in the document by then, so a live region is only the next key's
+problem.  Both paths: an abandoned comment leaves no more behind than a filed
+one."
+  (let ((source (org-capture-get :nitpick-source)))
+    (when (buffer-live-p source)
+      (with-current-buffer source
+        ;; Evil's visual state owns the region while it is on, and
+        ;; `deactivate-mark' alone leaves the state behind highlighting it.
+        (if (and (fboundp 'evil-visual-state-p) (evil-visual-state-p))
+            (evil-exit-visual-state)
+          (deactivate-mark))))))
+
 (defun nitpick-org-capture-entry ()
   "Return nitpick's `org-capture-templates' entry."
   (list nitpick-org-capture-key
@@ -375,7 +392,8 @@ in the target function would therefore leave a review file behind for every
         '(function nitpick-org-capture-template)
         :empty-lines 1
         :no-save t
-        :before-finalize #'nitpick-org--finalize))
+        :before-finalize #'nitpick-org--finalize
+        :after-finalize #'nitpick-org--release-region))
 
 ;;;###autoload
 (defun nitpick-org-register-capture-template ()
@@ -416,6 +434,43 @@ document: there is nothing to read in one."
     ;; Say so here rather than waiting for a submit to refuse: this is the key
     ;; you press to read the review back.
     (when (require 'nitpick-drift nil t) (nitpick-drift-report))))
+
+;;;; Opening the pull request itself
+
+(defun nitpick-org--keyword (keywords name)
+  "Return NAME's value among KEYWORDS, or nil when it is absent or empty.
+KEYWORDS is what `org-collect-keywords' returns."
+  (let ((value (cadr (assoc name keywords))))
+    (and value (not (string-empty-p value)) value)))
+
+;;;###autoload
+(defun nitpick-org-document-url (&optional buffer)
+  "Return the pull request URL BUFFER's review document names, or nil.
+Nil in a buffer that is no review document.  `#+NITPICK_URL:' first, and the
+host, repository and number when an older document has no such line."
+  (with-current-buffer (or buffer (current-buffer))
+    (when (derived-mode-p 'org-mode)
+      (let* ((keywords (org-collect-keywords
+                        '("NITPICK_URL" "NITPICK_HOST" "NITPICK_REPO" "NITPICK_PR")))
+             (host (nitpick-org--keyword keywords "NITPICK_HOST"))
+             (repo (nitpick-org--keyword keywords "NITPICK_REPO"))
+             (number (nitpick-org--keyword keywords "NITPICK_PR")))
+        (or (nitpick-org--keyword keywords "NITPICK_URL")
+            (when (and host repo number)
+              (require 'nitpick-forge)
+              (nitpick-forge-pr-url host repo number)))))))
+
+;;;###autoload
+(defun nitpick-org-browse ()
+  "Open the pull request under review in a browser.
+The document's own pull request when that is the current buffer, so a posted
+review is one key from the page it landed on.  Anywhere else, the pull request
+of the repository at point."
+  (interactive)
+  (browse-url
+   (or (nitpick-org-document-url)
+       (nitpick-org--url (nitpick-org-pr-context))
+       (user-error "No URL known for this pull request; see `nitpick-forge-pr-url-formats'"))))
 
 (provide 'nitpick-org)
 ;;; nitpick-org.el ends here

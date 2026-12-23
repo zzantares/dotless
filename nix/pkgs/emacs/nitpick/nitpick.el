@@ -81,6 +81,7 @@
 ;; pulls in org, and the GitHub path has no need of it.
 (declare-function nitpick-org-comment "nitpick-org" (&optional beg end))
 (declare-function nitpick-org-visit "nitpick-org" ())
+(declare-function nitpick-org-browse "nitpick-org" ())
 
 (defgroup nitpick nil
   "Batched pull request reviews from the files on disk."
@@ -569,6 +570,19 @@ what you last read."
   (pcase nitpick-draft-destination
     ('github (nitpick-gh-submit event))
     (_ (user-error "Submit an Org review from the document itself (C-c C-e)"))))
+
+;;;###autoload
+(defun nitpick-browse ()
+  "Open this pull request's page in a browser.
+From a review document, the pull request it is about; from a worktree or a
+diff, the one the repository at point has.  Destination-blind: where a pull
+request is read never depended on how its review was drafted.
+
+The key a finished submit names, so `is it posted?' is a keystroke rather than
+a URL to go and find."
+  (interactive)
+  (require 'nitpick-org)
+  (nitpick-org-browse))
 
 ;;;###autoload
 (defun nitpick-refresh ()
@@ -1499,6 +1513,7 @@ behaviour when there is no pending review."
     (define-key map "p" #'nitpick-pr)
     (define-key map "r" #'nitpick-tree-range)
     (define-key map "d" #'nitpick-diff-buffer-file)
+    (define-key map "o" #'nitpick-browse)
     map)
   "Keymap of PR review commands, meant to be bound to a prefix key.")
 

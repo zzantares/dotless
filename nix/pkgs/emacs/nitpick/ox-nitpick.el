@@ -294,6 +294,27 @@ verdict, so this is the only place that says which key sent it."
                 " "))
   (save-buffer))
 
+(defconst nitpick-export--published-sentences
+  '(("APPROVE"         . "%s#%s is now approved")
+    ("REQUEST_CHANGES" . "%s#%s now has changes requested")
+    ("COMMENT"         . "your comments are now on %s#%s"))
+  "What the forge now shows, per verdict, as a sentence about the pull request.
+The verdict names the act of submitting; this names its result, which is what
+the message is read for.")
+
+(defun nitpick-export--published-message (review url)
+  "Return what to say now REVIEW has been posted, as URL.
+Says that nothing is left to do, and names the key that opens the pull request
+for anyone who wants to see that for themselves.  The key is read from the
+binding, so a moved prefix still prints the truth."
+  (format "Done - %s%s. %s opens it in the browser"
+          (format (or (cdr (assoc (alist-get 'verdict review)
+                                  nitpick-export--published-sentences))
+                      "%s#%s is posted")
+                  (alist-get 'repo review) (alist-get 'pr review))
+          (if url (concat ": " url) "")
+          (substitute-command-keys "\\[nitpick-browse]")))
+
 (defun nitpick-export--confirm (review)
   "Ask before REVIEW is published, and signal unless it is agreed to."
   (unless (yes-or-no-p
@@ -334,9 +355,7 @@ Delete that line to post it again on purpose."
     (nitpick-export--confirm review)
     (let ((url (nitpick-forge-submit review)))
       (nitpick-export--record-submitted review url)
-      (message "Published %s review of %s#%s%s"
-               (alist-get 'verdict review) (alist-get 'repo review)
-               (alist-get 'pr review) (if url (concat ": " url) ""))
+      (message "%s" (nitpick-export--published-message review url))
       url)))
 
 ;;;###autoload
