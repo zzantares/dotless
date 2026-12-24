@@ -3,6 +3,11 @@
 ;; `diffwalk' ships from dotless; soft-required so this config still loads on a
 ;; machine whose flake predates it.
 (when (require 'diffwalk nil t)
+  ;; `c' in a tree, and the tint behind a file's name; a second feature, and
+  ;; nix ships no autoloads.
+  (when (require 'diffwalk-heatmap nil t)
+    (diffwalk-heatmap-mode 1))
+
   ;; `SPC g T': `t' is Doom's git time machine and `V' is nitpick's review
   ;; group, so `T' is what is left under `g' - and it is the tree.
   (map! :leader :prefix "g"
@@ -20,7 +25,6 @@
       ;; blob. On a tree of the worktree alone it says so and stops.
       (kbd "O") #'diffwalk-visit-other
       (kbd "f") #'diffwalk-toggle-follow
-      (kbd "c") #'diffwalk-toggle-heatmap
       (kbd "N") #'diffwalk-toggle-narrow
       (kbd "r") #'diffwalk-refresh
       (kbd "q") #'diffwalk-close

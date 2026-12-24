@@ -23,6 +23,8 @@ trivialBuild {
       -f ert-run-tests-batch-and-exit
     emacs --batch -L . -l ert -l test/diffwalk-patch-test.el \
       -f ert-run-tests-batch-and-exit
+    emacs --batch -L . -l ert -l test/diffwalk-heatmap-test.el \
+      -f ert-run-tests-batch-and-exit
     runHook postCheck
   '';
 

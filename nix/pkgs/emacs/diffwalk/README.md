@@ -24,9 +24,10 @@ beside it.
 
 In the tree: `RET` hands the point to the diff, `o` opens the file, `O` the
 other version of it, `d` shows the diff of the line at point, `f` stops the
-diff following the point, `N` narrows, `c` colours the files by how much they
-changed, `r` re-reads, `q` closes, `w` `>` `<` size the tree. `j` in the diff
-steps back to the tree the way `l` stepped into it.
+diff following the point, `N` narrows, `r` re-reads, `q` closes, `w` `>` `<`
+size the tree. `j` in the diff steps back to the tree the way `l` stepped into
+it. With `diffwalk-heatmap` loaded, `c` colours the files by how much they
+changed.
 
 `SPC g T` in a buffer that holds no diff closes a tree instead of opening one.
 
@@ -194,30 +195,36 @@ touches it, which this will put at the top and does not pretend not to.
 
 Nil orders by nothing and leaves every level in the order the diff wrote it.
 
-`diffwalk-heatmap` is the heat behind a file's name - `c` in the tree, off by
-default. Where `diffwalk-sort` puts churn first the order has already said it;
-the heatmap is for the other orders, and for a glance.
+## The heat scale
+
+`diffwalk-heatmap` is a separate feature, loaded and turned on by hand:
+
+```elisp
+(require 'diffwalk-heatmap)
+(diffwalk-heatmap-mode 1)
+```
+
+It tints a file's name by how much it changed - `c` in the tree toggles it,
+`diffwalk-heatmap` is the option, off by default. Where `diffwalk-sort` puts
+churn first the order has already said it; the scale is for the other orders,
+and for a glance.
 
 A level is a file's **rank** among the tree's own files, so the coolest file of
 a diff is the bottom step and the hottest the top whether it holds three files
-or three hundred. Files that changed as much as each other are one colour. Two
-things are deliberately off the scale: directories, whose churn is their whole
-subtree's and would put every one of them at the top, and files git could not
-count, which have no churn to rank rather than the least of it.
+or three hundred. Files that changed as much as each other are one colour.
+Directories and files git could not count are off the scale: a directory's
+churn is its whole subtree's, and an uncounted file has none to rank.
 
-`diffwalk-heatmap-color` and `-intensity` are what the steps are blended from,
-and `diffwalk-heatmap-levels` how many there are. The colour is mixed into the
-frame's own background as the tree is drawn, so a light theme gets pale warm
-tints and a dark one dark warm tints off the same option, and a terminal that
-never said what its background is gets no heat rather than a guess.
+`diffwalk-heatmap-color`, `-intensity` and `-levels` are the tint. It is mixed
+into the frame's own background as the tree is drawn, so a light theme gets
+pale warm tints and a dark one dark warm tints off the same option, and a
+terminal that never said what its background is gets no heat rather than a
+guess. A tree open when the theme changes is redrawn, since a baked hex cannot
+repaint itself.
 
-A tree already open when the desktop's appearance changes is drawn again, which
-is what it takes: `load-theme` repaints a face, and a step of heat is the hex it
-blended out of a background that has just changed. One switch runs
-`enable-theme-functions` several times over - Custom enables the `user` theme
-beside the real one - so the hook queues a single idle redraw rather than
-drawing on each, and reads the faces that settled rather than the ones halfway
-there.
+Nothing of this is in `diffwalk` itself: the mode installs advice on
+`diffwalk-label`, binds `c`, and hooks `enable-theme-functions`, so a tree
+without the feature loaded draws plain labels and never pulls in `color.el`.
 
 ## Extending it
 
@@ -228,7 +235,7 @@ them to the next criterion; adding one orders by anything a node carries, and
 
 `diffwalk-heatmap-face-function` is the face of a heat level, given the level
 and how many there are. Returning a `:foreground` instead of the default's
-`:background` is the quiet version of the same toggle.
+`:background` is the quiet version of the same toggle.  (`diffwalk-heatmap` only.)
 
 `diffwalk-label-function` is what draws a line, and
 `diffwalk-buffer-name-function` what names a tree. `diffwalk-mode-map`
@@ -242,7 +249,7 @@ nowhere else to say so.
 
 ## Tests
 
-`nix build .#diffwalk` runs the three suites. They are hermetic: treemacs and
+`nix build .#diffwalk` runs the four suites. They are hermetic: treemacs and
 magit are absent, magit's section objects are plists read through a stubbed
 accessor, git is a stub, and drawing is stubbed - but the windows are real,
 because batch Emacs has a frame to split.
